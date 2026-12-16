@@ -619,10 +619,10 @@ fn isCbName(name: []const u8) bool {
 fn validUtf8(value: []const u8) bool {
     // Most SASL names and extension values are ASCII. Skip 32 bytes at a time
     // on the vector unit and enter the UTF-8 DFA only when a high bit appears.
-    const V = @Vector(32, u8);
+    const Vec = @Vector(32, u8);
     var i: usize = 0;
     while (i + 32 <= value.len) : (i += 32) {
-        const chunk: V = value[i..][0..32].*;
+        const chunk: Vec = value[i..][0..32].*;
         if ((@reduce(.Or, chunk) & 0x80) != 0) return utf8.validate(value);
     }
     while (i < value.len) : (i += 1) {
@@ -656,6 +656,25 @@ fn isSaslNameSyntax(value: []const u8, allow_empty: bool) bool {
 
 fn isValue(value: []const u8) bool {
     if (value.len == 0) return false;
+    const V = @Vector(32, u8);
+    const zeros: V = @splat(0);
+    const commas: V = @splat(',');
+    const high: V = @splat(0x80);
+    var i: usize = 0;
+    while (i + 32 <= value.len) : (i += 32) {
+        const chunk: V = value[i..][0..32].*;
+        const bad = (chunk == zeros) | (chunk == commas) | ((chunk & high) != zeros);
+        if (@reduce(.Or, bad)) return isValueSlow(value);
+    }
+    while (i < value.len) : (i += 1) {
+        const c = value[i];
+        if (c == 0 or c == ',') return false;
+        if (c >= 0x80) return isValueSlow(value);
+    }
+    return true;
+}
+
+fn isValueSlow(value: []const u8) bool {
     if (!validUtf8(value)) return false;
     for (value) |c| {
         if (c == 0 or c == ',') return false;
