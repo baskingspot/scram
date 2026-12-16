@@ -43,7 +43,7 @@ Not implemented:
 ## Install
 
 ```sh
-zig fetch --save git+https://github.com/baskingspot/scram
+zig fetch --save https://baskingspot.dev/scram/v0.1.0.tar.gz
 ```
 
 Add the module to your build:

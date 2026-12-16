@@ -5,6 +5,8 @@ All notable changes to scram are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-16
+
 ### Added
 
 - `Client`: the client half of a SCRAM-SHA-256 exchange, with blocking and
