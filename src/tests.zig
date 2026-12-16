@@ -19,7 +19,7 @@ test "client and server round-trip with channel binding and authzid" {
         .name = "tls-server-end-point",
         .data = &binding_data,
     };
-    const secret = try StoredSecret.fromPassword("pencil", "salt", 4096);
+    const secret: StoredSecret = try .fromPassword("pencil", "salt", 4096);
 
     var client: Client = try .init(.{
         .username = "user",
@@ -50,7 +50,7 @@ test "client and server round-trip with channel binding and authzid" {
 
 test "server accepts n when it supports channel binding" {
     const binding_data: [32]u8 = @splat(0x42);
-    const secret = try StoredSecret.fromPassword("pencil", "salt", 4096);
+    const secret: StoredSecret = try .fromPassword("pencil", "salt", 4096);
     var client: Client = try .init(.{
         .username = "user",
         .nonce = "client",
@@ -67,7 +67,7 @@ test "server accepts n when it supports channel binding" {
 }
 
 test "server accepts y when it does not support channel binding" {
-    const secret = try StoredSecret.fromPassword("pencil", "salt", 4096);
+    const secret: StoredSecret = try .fromPassword("pencil", "salt", 4096);
     var client: Client = try .init(.{
         .username = "user",
         .nonce = "client",
@@ -89,7 +89,7 @@ test "server rejects a client-final with a different channel binding" {
         .name = "tls-server-end-point",
         .data = &binding_data,
     };
-    const secret = try StoredSecret.fromPassword("pencil", "salt", 4096);
+    const secret: StoredSecret = try .fromPassword("pencil", "salt", 4096);
     var client: Client = try .init(.{
         .username = "user",
         .nonce = "client",
@@ -115,7 +115,7 @@ test "server rejects a client-final with a different channel binding" {
 test "server accepts a client-final extension in the auth message" {
     const salt = [_]u8{ 1, 2, 3, 4, 5, 6, 7, 8 };
     const keys = try kdf.deriveKeys("pencil", &salt, 4096);
-    const secret = try StoredSecret.fromKeys(
+    const secret: StoredSecret = try .fromKeys(
         &salt,
         4096,
         keys.stored_key,
@@ -205,7 +205,7 @@ test "borrowed client and server round-trip with channel binding and authzid" {
         .name = "tls-server-end-point",
         .data = &binding_data,
     };
-    const secret = try StoredSecret.fromPassword("pencil", "salt", 16);
+    const secret: StoredSecret = try .fromPassword("pencil", "salt", 16);
 
     var cf_buf: [128]u8 = undefined;
     var client: Client.Borrowed = try .init(&cf_buf, .{
@@ -231,7 +231,7 @@ test "borrowed client and server round-trip with channel binding and authzid" {
 }
 
 test "clear wipes Client, Server, and StoredSecret memory" {
-    var secret = try StoredSecret.fromPassword("pencil", "salt", 16);
+    var secret: StoredSecret = try .fromPassword("pencil", "salt", 16);
     var client: Client = try .init(.{ .username = "user", .nonce = "client" });
     var server: Server = try .init(.{ .nonce = "server" });
     try server.acceptClientFirst(try client.initialResponse());
@@ -248,7 +248,7 @@ test "clear wipes Client, Server, and StoredSecret memory" {
 }
 
 test "escaped username round-trips through the exchange" {
-    const secret = try StoredSecret.fromPassword("pencil", "salt", 4096);
+    const secret: StoredSecret = try .fromPassword("pencil", "salt", 4096);
     var client: Client = try .init(.{
         .username = "a,b=c",
         .nonce = "client",

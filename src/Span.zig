@@ -42,11 +42,11 @@ pub fn isEmpty(self: Span) bool {
 
 test "round-trips a subslice inside its parent buffer" {
     const parent = "n,a=admin,n=user,r=nonce";
-    const span = Span.from(parent, parent[4..9]);
+    const span: Span = .from(parent, parent[4..9]);
     try testing.expect(!span.isEmpty());
     try testing.expectEqualStrings("admin", span.slice(parent));
 
-    const empty_span = Span.from(parent, parent[0..0]);
+    const empty_span: Span = .from(parent, parent[0..0]);
     try testing.expect(empty_span.isEmpty());
     try testing.expectEqualStrings("", empty_span.slice(parent));
 }

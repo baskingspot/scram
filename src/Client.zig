@@ -18,18 +18,18 @@ const buffer = stdx.buffer;
 const codec = @import("codec.zig");
 const kdf = @import("kdf.zig");
 const Hash = kdf.Hash;
-const Message = @import("message.zig");
+const message = @import("message.zig");
 const Pbkdf2 = @import("Pbkdf2.zig");
 const Span = @import("Span.zig");
 const test_vectors = @import("test_vectors.zig");
 
 /// The message capacity inherited from `message.max_message`.
-pub const max_message = Message.max_message;
+pub const max_message = message.max_message;
 
 const Client = @This();
 
 /// Errors returned by the client exchange state machine.
-pub const Error = Message.Error || error{
+pub const Error = message.Error || error{
     InvalidState,
     ServerError,
 };
@@ -65,7 +65,7 @@ pub const Options = struct {
     /// generate it from random bytes; this library performs no IO.
     nonce: []const u8,
     /// How the client uses GS2 channel binding.
-    channel_binding: Message.ChannelBindingMode = .none,
+    channel_binding: message.ChannelBindingMode = .none,
 };
 
 const CryptoStep = union(enum) {
@@ -92,7 +92,7 @@ const State = union(enum) {
 };
 
 client_first: buffer.Array(u8, max_message),
-binding_data: buffer.Array(u8, Message.max_channel_binding_data),
+binding_data: buffer.Array(u8, message.max_channel_binding_data),
 state: State,
 gs2_header_len: u16,
 client_nonce: Span,
@@ -100,7 +100,7 @@ client_nonce: Span,
 /// Start an exchange and build the client-first message.
 pub fn init(options: Options) Error!Client {
     var client_first: buffer.Array(u8, max_message) = .empty;
-    const built = try Message.buildClientFirst(client_first.unusedCapacitySlice(), .{
+    const built = try message.buildClientFirst(client_first.unusedCapacitySlice(), .{
         .username = options.username,
         .allow_empty_username = options.allow_empty_username,
         .nonce = options.nonce,
@@ -109,7 +109,7 @@ pub fn init(options: Options) Error!Client {
     });
     client_first.resize(built.message.len);
 
-    var binding_data: buffer.Array(u8, Message.max_channel_binding_data) = .empty;
+    var binding_data: buffer.Array(u8, message.max_channel_binding_data) = .empty;
     switch (options.channel_binding) {
         .used => |binding| try binding_data.appendSlice(binding.data),
         else => {},
@@ -123,10 +123,10 @@ pub fn init(options: Options) Error!Client {
         .binding_data = binding_data,
         .state = .initial,
         .gs2_header_len = @intCast(built.gs2_header.len),
-        .client_nonce = .{
-            .offset = @intCast(built.message.len - options.nonce.len),
-            .len = @intCast(options.nonce.len),
-        },
+        .client_nonce = .from(
+            built.message,
+            built.message[built.message.len - options.nonce.len ..],
+        ),
     };
 }
 
@@ -323,7 +323,7 @@ pub const Borrowed = struct {
     /// any channel-binding data slice) until `finishFinalResponse` returns.
     /// The built message is limited to `message.max_message` bytes.
     pub fn init(client_first_buf: []u8, options: Options) Error!Borrowed {
-        const built = try Message.buildClientFirst(client_first_buf, .{
+        const built = try message.buildClientFirst(client_first_buf, .{
             .username = options.username,
             .allow_empty_username = options.allow_empty_username,
             .nonce = options.nonce,
@@ -342,10 +342,10 @@ pub const Borrowed = struct {
                 .client_first = built.message,
                 .binding_data = binding_data,
                 .gs2_header_len = @intCast(built.gs2_header.len),
-                .client_nonce = .{
-                    .offset = @intCast(built.message.len - options.nonce.len),
-                    .len = @intCast(options.nonce.len),
-                },
+                .client_nonce = .from(
+                    built.message,
+                    built.message[built.message.len - options.nonce.len ..],
+                ),
             } },
         };
     }
@@ -526,11 +526,11 @@ fn startDerivation(
     server_first: []const u8,
     password: []const u8,
 ) Error!StartedDerivation {
-    const parsed = try Message.parseServerFirst(server_first);
+    const parsed = try message.parseServerFirst(server_first);
     if (parsed.iterations > max_iterations) return error.InvalidFormat;
     if (!mem.startsWith(u8, parsed.nonce, client_nonce)) return error.InvalidFormat;
 
-    var salt_buf: [Message.max_salt]u8 = undefined;
+    var salt_buf: [message.max_salt]u8 = undefined;
     const salt = codec.decodeSalt(&salt_buf, parsed.salt_b64) catch unreachable;
 
     return .{
@@ -566,15 +566,15 @@ fn completeFinalResponse(
     var keys = kdf.keysFromSaltedPassword(salted_password);
     defer crypto.secureZero(u8, mem.asBytes(&keys));
 
-    var cbind_buf: [base64.encodedLen(max_message + Message.max_channel_binding_data)]u8 =
+    var cbind_buf: [base64.encodedLen(max_message + message.max_channel_binding_data)]u8 =
         undefined;
-    const channel_binding_b64 = try Message.channelBindingValue(
+    const channel_binding_b64 = try message.channelBindingValue(
         &cbind_buf,
         client_first[0..gs2_header_len],
         binding_data,
     );
 
-    const without_proof = try Message.buildClientFinalWithoutProof(
+    const without_proof = try message.buildClientFinalWithoutProof(
         out,
         channel_binding_b64,
         server_nonce.slice(server_first),
@@ -592,7 +592,7 @@ fn completeFinalResponse(
     defer crypto.secureZero(u8, &proof);
     const expected_server_signature = kdf.serverSignatureParts(&keys.server_key, auth);
 
-    const built = try Message.appendClientProof(out, without_proof.len, &proof);
+    const built = try message.appendClientProof(out, without_proof.len, &proof);
     return .{
         .message = built.message,
         .expected_server_signature = expected_server_signature,
@@ -600,7 +600,7 @@ fn completeFinalResponse(
 }
 
 fn verifySignature(expected_server_signature: *const Hash, server_final: []const u8) Error!void {
-    const parsed = try Message.parseServerFinal(server_final);
+    const parsed = try message.parseServerFinal(server_final);
     const verifier_b64 = switch (parsed) {
         .verifier => |value| value,
         .server_error => return error.ServerError,

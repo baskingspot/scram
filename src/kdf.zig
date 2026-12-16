@@ -20,7 +20,6 @@ pub const hash_length = Sha256.digest_length;
 
 /// A SHA-256 digest (32 bytes).
 pub const Hash = [hash_length]u8;
-const Vec = simd.Vec;
 
 /// The three slices whose comma-joined concatenation forms RFC 5802's
 /// AuthMessage.
@@ -44,7 +43,7 @@ pub const Keys = struct {
 ///
 /// Returns `error.InvalidIterations` when `iterations` is zero.
 pub fn hi(password: []const u8, salt: []const u8, iterations: u32) error{InvalidIterations}!Hash {
-    var pbkdf2 = try Pbkdf2.init(password, salt, iterations);
+    var pbkdf2: Pbkdf2 = try .init(password, salt, iterations);
     defer pbkdf2.clear();
     _ = pbkdf2.step(iterations);
     return pbkdf2.result();
@@ -103,9 +102,7 @@ pub fn clientSignatureParts(stored_key: *const Hash, auth: AuthMessage) Hash {
 
 /// ClientProof = ClientKey XOR ClientSignature.
 pub fn clientProof(client_key: *const Hash, client_signature: *const Hash) Hash {
-    const key: Vec = client_key.*;
-    const signature: Vec = client_signature.*;
-    return key ^ signature;
+    return @as(simd.Vec, client_key.*) ^ @as(simd.Vec, client_signature.*);
 }
 
 /// Recover ClientKey = ClientProof XOR ClientSignature.

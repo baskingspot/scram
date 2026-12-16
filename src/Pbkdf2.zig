@@ -16,7 +16,6 @@ const testing = std.testing;
 const HmacSha256 = @import("HmacSha256.zig");
 const Hash = HmacSha256.Mac;
 const simd = @import("simd.zig");
-const Vec = simd.Vec;
 
 const Pbkdf2 = @This();
 
@@ -80,7 +79,7 @@ inline fn advance(self: *Pbkdf2, count: u32) void {
         crypto.secureZero(u8, mem.asBytes(&h));
         crypto.secureZero(u8, &digest);
     }
-    var dk: Vec = self.dk;
+    var dk: simd.Vec = self.dk;
     while (self.iteration < target) : (self.iteration += 1) {
         h = HmacSha256.sha256FromMidstate(self.hmac.inner);
         h.update(&self.prev);
@@ -88,7 +87,7 @@ inline fn advance(self: *Pbkdf2, count: u32) void {
         h = HmacSha256.sha256FromMidstate(self.hmac.outer);
         h.update(&digest);
         h.final(&self.prev);
-        dk ^= @as(Vec, self.prev);
+        dk ^= @as(simd.Vec, self.prev);
     }
     self.dk = dk;
 }

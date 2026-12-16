@@ -16,7 +16,6 @@ const mem = std.mem;
 const testing = std.testing;
 
 const simd = @import("simd.zig");
-const Vec = simd.Vec;
 
 /// SHA-256 block length in bytes.
 pub const block_length = Sha256.block_length;
@@ -70,10 +69,10 @@ pub fn init(key: []const u8) HmacSha256 {
 }
 
 inline fn xorPad(pad: *[block_length]u8, mask: u8) void {
-    const vmask: Vec = @splat(mask);
+    const vmask: simd.Vec = @splat(mask);
     inline for (0..block_length / 32) |i| {
         const chunk = pad[i * 32 ..][0..32];
-        chunk.* = @as(Vec, chunk.*) ^ vmask;
+        chunk.* = @as(simd.Vec, chunk.*) ^ vmask;
     }
 }
 

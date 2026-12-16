@@ -19,18 +19,18 @@ const buffer = stdx.buffer;
 const codec = @import("codec.zig");
 const kdf = @import("kdf.zig");
 const Hash = kdf.Hash;
-const Message = @import("message.zig");
+const message = @import("message.zig");
 const Span = @import("Span.zig");
 const StoredSecret = @import("StoredSecret.zig");
 const test_vectors = @import("test_vectors.zig");
 
 /// The message capacity inherited from `message.max_message`.
-pub const max_message = Message.max_message;
+pub const max_message = message.max_message;
 
 const Server = @This();
 
 /// Errors returned by the server exchange state machine.
-pub const Error = Message.Error || error{
+pub const Error = message.Error || error{
     InvalidConfiguration,
     InvalidState,
     ChannelBindingRequired,
@@ -62,7 +62,7 @@ pub const Options = struct {
     /// fails and `n` and `y` are accepted on the plain mechanism. When
     /// non-null, `y` fails as a downgrade, and `p=` is accepted only with the
     /// plus mechanism and this binding's name.
-    channel_binding: ?Message.Binding = null,
+    channel_binding: ?message.Binding = null,
     /// The mechanism the client selected.
     mechanism: Mechanism = .plain,
     /// Accept an empty username (`n=`) for a protocol that carries the
@@ -88,8 +88,8 @@ const ConfigFlags = packed struct(u8) {
 };
 
 const BindingConfig = struct {
-    name: buffer.Array(u8, Message.max_channel_binding_name),
-    data: buffer.Array(u8, Message.max_channel_binding_data),
+    name: buffer.Array(u8, message.max_channel_binding_name),
+    data: buffer.Array(u8, message.max_channel_binding_data),
     flags: ConfigFlags,
 };
 
@@ -112,7 +112,7 @@ const FirstSent = struct {
 const ExchangeSlot = union {
     server_nonce: buffer.Array(u8, max_message),
     first_sent: FirstSent,
-    server_final: buffer.Array(u8, Message.server_final_length),
+    server_final: buffer.Array(u8, message.server_final_length),
 };
 
 client_first: buffer.Array(u8, max_message),
@@ -127,7 +127,7 @@ phase: Phase,
 /// Prepare a server exchange with a server nonce suffix and configuration.
 pub fn init(options: Options) Error!Server {
     var server_nonce: buffer.Array(u8, max_message) = .empty;
-    if (!Message.isValidNonce(options.nonce)) return error.InvalidFormat;
+    if (!message.isValidNonce(options.nonce)) return error.InvalidFormat;
     try server_nonce.appendSlice(options.nonce);
 
     var config: BindingConfig = .{
@@ -139,7 +139,7 @@ pub fn init(options: Options) Error!Server {
         },
     };
     if (options.channel_binding) |binding| {
-        if (!Message.isValidChannelBindingName(binding.name)) return error.InvalidFormat;
+        if (!message.isValidChannelBindingName(binding.name)) return error.InvalidFormat;
         if (binding.data.len == 0) return error.InvalidFormat;
         try config.name.appendSlice(binding.name);
         try config.data.appendSlice(binding.data);
@@ -170,7 +170,7 @@ pub fn acceptClientFirst(self: *Server, client_first: []const u8) Error!void {
     const config = &self.binding.config;
     const has_binding = config.name.len != 0;
     const first = self.client_first.constSlice();
-    const parsed = try Message.parseClientFirstWith(first, .{
+    const parsed = try message.parseClientFirstWith(first, .{
         .allow_empty_username = config.flags.allow_empty_username,
     });
     const cbind_data: []const u8 = switch (parsed.flag) {
@@ -194,7 +194,7 @@ pub fn acceptClientFirst(self: *Server, client_first: []const u8) Error!void {
     };
 
     var client_binding: buffer.Array(u8, max_message) = .empty;
-    const cbind = try Message.channelBindingValue(
+    const cbind = try message.channelBindingValue(
         client_binding.unusedCapacitySlice(),
         parsed.gs2_header,
         cbind_data,
@@ -236,7 +236,7 @@ pub fn authzid(self: *const Server) ?[]const u8 {
 pub fn serverFirst(self: *Server, secret: StoredSecret) Error![]const u8 {
     if (self.phase != .accepted) return error.InvalidState;
     if (secret.iterations == 0 or secret.salt.len == 0) return error.InvalidFormat;
-    if (secret.salt.len > Message.max_salt) return error.InvalidFormat;
+    if (secret.salt.len > message.max_salt) return error.InvalidFormat;
 
     const client_nonce = self.client_nonce.slice(self.client_first.constSlice());
     const server_nonce = self.exchange.server_nonce.constSlice();
@@ -247,11 +247,11 @@ pub fn serverFirst(self: *Server, secret: StoredSecret) Error![]const u8 {
     @memcpy(combined_nonce[0..client_nonce.len], client_nonce);
     @memcpy(combined_nonce[client_nonce.len..][0..server_nonce.len], server_nonce);
 
-    var salt_b64_buf: [base64.encodedLen(Message.max_salt)]u8 = undefined;
+    var salt_b64_buf: [base64.encodedLen(message.max_salt)]u8 = undefined;
     const salt_b64 = base64.encode(&salt_b64_buf, secret.salt.constSlice());
 
     var server_first: buffer.Array(u8, max_message) = .empty;
-    const built = try Message.buildServerFirst(server_first.unusedCapacitySlice(), .{
+    const built = try message.buildServerFirst(server_first.unusedCapacitySlice(), .{
         .nonce = combined_nonce[0..combined_len],
         .salt_b64 = salt_b64,
         .iterations = secret.iterations,
@@ -282,7 +282,7 @@ pub fn verifyClientFinal(self: *Server, client_final: []const u8) Error!Verified
         self.phase = .failed;
     }
     if (client_final.len > max_message) return error.NoSpaceLeft;
-    const parsed = try Message.parseClientFinal(client_final);
+    const parsed = try message.parseClientFinal(client_final);
     if (!mem.eql(u8, parsed.channel_binding_b64, self.binding.client_binding.constSlice())) {
         return error.ChannelBindingsDontMatch;
     }
@@ -310,8 +310,8 @@ pub fn verifyClientFinal(self: *Server, client_final: []const u8) Error!Verified
 
     var server_signature = kdf.serverSignatureParts(&fs.server_key, auth);
     defer crypto.secureZero(u8, &server_signature);
-    var server_final: buffer.Array(u8, Message.server_final_length) = .empty;
-    const built = try Message.buildServerFinal(
+    var server_final: buffer.Array(u8, message.server_final_length) = .empty;
+    const built = try message.buildServerFinal(
         server_final.unusedCapacitySlice(),
         &server_signature,
     );
@@ -364,7 +364,7 @@ test "RFC 7677 server exchange" {
 
 test "server rejects a channel-binding downgrade and bad binding data" {
     const binding_data: [32]u8 = @splat(0x42);
-    const binding: Message.Binding = .{
+    const binding: message.Binding = .{
         .name = "tls-server-end-point",
         .data = &binding_data,
     };
