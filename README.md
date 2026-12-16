@@ -62,7 +62,7 @@ just ci
 
 Direnv loads the dev shell. `just` lists the recipes, `just ci` runs the tests, the lint, and a benchmark smoke run, and `just fuzz 10M` fuzzes the parsers with Zig's built-in runner. `just bench` measures `Hi()`, the incremental step path, both exchange sides, and the parsers.
 
-On a Neoverse-V3 host with the native Zig 0.17.1 build, 4096 iterations take about 307 us through `kdf.hi` and 311 us in 64-iteration `Pbkdf2.step` ticks. A server verification of the RFC 7677 exchange is about 751 ns. Native builds pick up std's hardware SHA-256 instructions; a baseline cross build uses the software path.
+On a Neoverse-V3 host with the native Zig 0.17.1 build, 4096 iterations take about 310 us through `kdf.hi` and through 64-iteration `Pbkdf2.step` ticks. A server verification of the RFC 7677 exchange is about 750 ns. Native builds pick up std's hardware SHA-256 instructions; a baseline cross build uses the software path.
 
 ## License
 

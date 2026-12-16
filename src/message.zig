@@ -196,8 +196,8 @@ pub fn parseClientFirstWith(
 
     const n_end = mem.findScalarPos(u8, bare, 0, ',') orelse return error.InvalidFormat;
     const username = mem.cutPrefix(u8, bare[0..n_end], "n=") orelse return error.InvalidFormat;
-    if (!utf8.validate(username)) return error.InvalidUsernameEncoding;
-    if (!isSaslName(username, options.allow_empty_username)) return error.InvalidFormat;
+    if (!validUtf8(username)) return error.InvalidUsernameEncoding;
+    if (!isSaslNameSyntax(username, options.allow_empty_username)) return error.InvalidFormat;
 
     const r_start = n_end + 1;
     if (r_start >= bare.len) return error.InvalidFormat;
@@ -527,7 +527,7 @@ fn parseIterations(value: []const u8) Error!u32 {
 }
 
 fn appendEscaped(w: *buffer.Slice(u8), name: []const u8) Error!void {
-    if (!utf8.validate(name)) return error.InvalidFormat;
+    if (!validUtf8(name)) return error.InvalidFormat;
     for (name) |c| {
         if (c == 0) return error.InvalidFormat;
         if (c == '=') {
@@ -562,8 +562,19 @@ fn isCbName(name: []const u8) bool {
     return true;
 }
 
+fn validUtf8(value: []const u8) bool {
+    for (value) |c| {
+        if (c >= 0x80) return utf8.validate(value);
+    }
+    return true;
+}
+
 fn isSaslName(value: []const u8, allow_empty: bool) bool {
-    if (!utf8.validate(value)) return false;
+    if (!validUtf8(value)) return false;
+    return isSaslNameSyntax(value, allow_empty);
+}
+
+fn isSaslNameSyntax(value: []const u8, allow_empty: bool) bool {
     if (value.len == 0) return allow_empty;
     var i: usize = 0;
     while (i < value.len) {
@@ -583,7 +594,7 @@ fn isSaslName(value: []const u8, allow_empty: bool) bool {
 
 fn isValue(value: []const u8) bool {
     if (value.len == 0) return false;
-    if (!utf8.validate(value)) return false;
+    if (!validUtf8(value)) return false;
     for (value) |c| {
         if (c == 0 or c == ',') return false;
     }

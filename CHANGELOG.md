@@ -30,6 +30,6 @@ All notable changes to scram are recorded here. The format follows
 
 - `Pbkdf2` and `kdf.hi` precompute HMAC-SHA256 key pads once, halving the
   SHA-256 compressions per iteration. On Neoverse-V3, 4096 iterations drop
-  from about 524 us to about 307 us.
+  from roughly 580 us to 310 us.
 - Empty usernames require `allow_empty_username`; the default parser and
   client reject them. `Client.Options.username` is required.
