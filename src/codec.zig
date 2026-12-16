@@ -41,22 +41,35 @@ pub fn decodeSalt(out: []u8, encoded: []const u8) error{ InvalidFormat, NoSpaceL
     return decoded;
 }
 
+fn literalInt(comptime text: []const u8) @Int(.unsigned, text.len * 8) {
+    const bytes: [text.len]u8 = text[0..text.len].*;
+    return @bitCast(bytes);
+}
+
 /// Parse a positive base-10 iteration count with no leading zeros or signs.
 ///
 /// Common SCRAM iteration counts avoid the general SWAR parser.
 pub fn parseIterations(value: []const u8) error{InvalidFormat}!u32 {
     switch (value.len) {
-        4 => if (mem.eql(u8, value, "4096")) return 4096,
+        4 => if (@as(u32, @bitCast(value[0..4].*)) == literalInt("4096")) {
+            return 4096;
+        },
         5 => {
-            if (mem.eql(u8, value, "10000")) return 10000;
-            if (mem.eql(u8, value, "15000")) return 15000;
+            const bits: u40 = @bitCast(value[0..5].*);
+            if (bits == literalInt("10000")) return 10000;
+            if (bits == literalInt("15000")) return 15000;
         },
         6 => {
-            if (mem.eql(u8, value, "32768")) return 32768;
-            if (mem.eql(u8, value, "65536")) return 65536;
+            const bits: u48 = @bitCast(value[0..6].*);
+            if (bits == literalInt("32768")) return 32768;
+            if (bits == literalInt("65536")) return 65536;
         },
-        7 => if (mem.eql(u8, value, "100000")) return 100000,
-        8 => if (mem.eql(u8, value, "1000000")) return 1000000,
+        7 => if (@as(u56, @bitCast(value[0..7].*)) == literalInt("100000")) {
+            return 100000;
+        },
+        8 => if (@as(u64, @bitCast(value[0..8].*)) == literalInt("1000000")) {
+            return 1000000;
+        },
         else => {},
     }
     const iterations = fmt.atoiWith(u32, value, .{ .leading_zeros = .reject }) catch
