@@ -23,6 +23,11 @@ pub const block_length = Sha256.block_length;
 /// HMAC-SHA256 output length in bytes.
 pub const mac_length = Sha256.digest_length;
 
+comptime {
+    assert(mac_length <= block_length);
+    assert(block_length % 32 == 0);
+}
+
 const HmacSha256 = @This();
 /// A MAC result.
 pub const Mac = [mac_length]u8;
@@ -38,9 +43,6 @@ outer: Midstate,
 
 /// Expand `key` into the inner and outer pad midstates.
 pub fn init(key: []const u8) HmacSha256 {
-    comptime assert(mac_length <= block_length);
-    comptime assert(block_length % 32 == 0);
-
     var pad: [block_length]u8 = @splat(0);
     defer crypto.secureZero(u8, &pad);
     if (key.len > block_length) {
