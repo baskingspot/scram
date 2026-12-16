@@ -1,0 +1,129 @@
+//! Prekeyed HMAC-SHA256.
+//!
+//! SCRAM uses one key for many MACs: PBKDF2 runs HMAC once per iteration, and
+//! the key never changes. `std.crypto.auth.hmac.sha2.HmacSha256` rebuilds and
+//! rehashes the inner and outer key pads on every call, which is half the
+//! SHA-256 work in that loop. This type hashes ipad and opad once in `init`;
+//! each `mac` then costs two compressions: the inner message and the outer
+//! digest.
+
+const std = @import("std");
+const crypto = std.crypto;
+const StdHmacSha256 = crypto.auth.hmac.sha2.HmacSha256;
+const Sha256 = crypto.hash.sha2.Sha256;
+const mem = std.mem;
+const testing = std.testing;
+
+/// SHA-256 block length in bytes.
+pub const block_length = Sha256.block_length;
+/// HMAC-SHA256 output length in bytes.
+pub const mac_length = Sha256.digest_length;
+
+const HmacSha256 = @This();
+/// A MAC result.
+pub const Mac = [mac_length]u8;
+
+/// SHA-256 state after the inner key-pad block.
+inner: Sha256,
+/// SHA-256 state after the outer key-pad block.
+outer: Sha256,
+
+/// Expand `key` into the inner and outer pad states.
+pub fn init(key: []const u8) HmacSha256 {
+    var storage: [block_length * 2]u8 = undefined;
+    defer crypto.secureZero(u8, &storage);
+
+    const block = storage[0..block_length];
+    const pad = storage[block_length..];
+    @memset(block, 0);
+
+    if (key.len > block_length) {
+        Sha256.hash(key, block[0..mac_length], .{});
+    } else {
+        @memcpy(block[0..key.len], key);
+    }
+
+    var inner: Sha256 = .init(.{});
+    for (block, 0..) |byte, i| pad[i] = byte ^ 0x36;
+    inner.update(pad);
+    var outer: Sha256 = .init(.{});
+    for (block, 0..) |byte, i| pad[i] = byte ^ 0x5c;
+    outer.update(pad);
+
+    return .{ .inner = inner, .outer = outer };
+}
+
+/// Compute HMAC-SHA256 over `msg` into `out`.
+pub fn mac(self: *const HmacSha256, msg: []const u8, out: *Mac) void {
+    var inner = self.inner;
+    inner.update(msg);
+    self.finish(&inner, out);
+}
+
+/// Compute HMAC-SHA256 over the concatenation of two slices.
+///
+/// PBKDF2's first iteration is HMAC(password, salt || INT(1)); this avoids a
+/// temporary salt-plus-counter buffer.
+pub fn mac2(self: *const HmacSha256, a: []const u8, b: []const u8, out: *Mac) void {
+    var inner = self.inner;
+    inner.update(a);
+    inner.update(b);
+    self.finish(&inner, out);
+}
+
+/// One-shot HMAC-SHA256.
+pub fn create(out: *Mac, msg: []const u8, key: []const u8) void {
+    var hmac: HmacSha256 = .init(key);
+    hmac.mac(msg, out);
+    hmac.clear();
+}
+
+/// Wipe the inner and outer pad states.
+pub fn clear(self: *HmacSha256) void {
+    crypto.secureZero(u8, mem.asBytes(self));
+}
+
+fn finish(self: *const HmacSha256, inner: *Sha256, out: *Mac) void {
+    var digest: Mac = undefined;
+    inner.final(&digest);
+    var outer = self.outer;
+    outer.update(&digest);
+    outer.final(out);
+    crypto.secureZero(u8, &digest);
+}
+
+test "matches std HMAC-SHA256 across key lengths and message sizes" {
+    const key64: [64]u8 = @splat('x');
+    const key65: [65]u8 = @splat('y');
+    const key200: [200]u8 = @splat('z');
+    const msg200: [200]u8 = @splat('m');
+    const key_cases = [_][]const u8{ "", "key", &key64, &key65, &key200 };
+    const msg_cases = [_][]const u8{
+        "",
+        "abc",
+        "The quick brown fox jumps over the lazy dog",
+        &msg200,
+    };
+    for (key_cases) |key| {
+        for (msg_cases) |msg| {
+            var expected: Mac = undefined;
+            StdHmacSha256.create(&expected, msg, key);
+            var got: Mac = undefined;
+            HmacSha256.create(&got, msg, key);
+            try testing.expectEqualSlices(u8, &expected, &got);
+        }
+    }
+}
+
+test "mac2 splits its message without changing the result" {
+    const key = "pencil";
+    const a = "salt";
+    const b = "tail";
+    var expected: Mac = undefined;
+    StdHmacSha256.create(&expected, a ++ b, key);
+    var hmac: HmacSha256 = .init(key);
+    defer hmac.clear();
+    var got: Mac = undefined;
+    hmac.mac2(a, b, &got);
+    try testing.expectEqualSlices(u8, &expected, &got);
+}

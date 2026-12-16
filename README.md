@@ -2,9 +2,9 @@
 
 SCRAM-SHA-256 in Zig: the client and server sides of RFC 5802 and RFC 7677, with no IO and no allocator.
 
-SCRAM is the SASL challenge-response exchange defined by RFC 5802, with SHA-256 selected by RFC 7677. PostgreSQL uses it for SCRAM-SHA-256 and SCRAM-SHA-256-PLUS authentication, and other protocols use the same exchange. This package carries the algorithm on its own: `baskingspot/pg` keeps the PostgreSQL message framing and this package runs the exchange.
+SCRAM is the SASL challenge-response exchange from RFC 5802, with SHA-256 selected by RFC 7677. It is not tied to one protocol. `baskingspot/pg` keeps the PostgreSQL message framing and this package runs the exchange; PostgreSQL's `SCRAM-SHA-256$...` verifier string is one text form of the RFC authentication information, supported by `StoredSecret.parse` and `StoredSecret.format`.
 
-The library owns no socket, clock, RNG, or allocator. Callers supply the client and server nonces, move the message bytes, and choose the channel-binding data. `Client` and `Server` run one exchange over fixed-capacity state; `message`, `kdf`, and `Pbkdf2` expose the pieces underneath.
+The library owns no socket, clock, RNG, or allocator. Callers supply both nonces, move the message bytes, choose the channel-binding data, and authorize the authzid. `Client` and `Server` run one exchange over fixed-capacity state; `message`, `kdf`, and `Pbkdf2` expose the pieces underneath.
 
 ```zig
 var client: scram.Client = try .init(.{
@@ -18,21 +18,23 @@ const client_final = try client.finalResponse(server_first, password);
 try client.verifyServerFinal(server_final);
 ```
 
-The blocking call runs all PBKDF2 iterations inline. An event loop can call `Client.beginFinalResponse`, `Client.step`, and `Client.finishFinalResponse` instead.
+`finalResponse` runs every PBKDF2 iteration inline. For an event loop, call `Client.beginFinalResponse`, then `Client.step(n)` with the iteration budget for each tick, and `Client.finishFinalResponse` when it returns true. `Client.step(n)` performs at most `n` iterations and performs no work for `n == 0`.
+
+A server calls `Server.acceptClientFirst`, reads `username()` and `authzid()` to look up and authorize the identity, and passes the `StoredSecret` to `Server.serverFirst`. `verifyClientFinal` checks the proof, builds the server-final message, returns the recovered ClientKey for a proxy, and ends the exchange on any failure. `Server.Options.mechanism` selects `SCRAM-SHA-256` (`.plain`) or `SCRAM-SHA-256-PLUS` (`.plus`) and rejects a GS2 flag that does not match.
 
 This project is incubating. It is unstable, its API will change, and it is not ready to depend on.
 
 ## What is in it
 
-- `Client`: builds client-first, parses server-first, derives the proof by blocking or incremental PBKDF2, and verifies the server signature.
-- `Server`: verifies a client against a `StoredSecret`, returns the server-final message, and hands back the recovered ClientKey for a proxy.
-- `message`: parses and builds the four messages, escapes SASL names, encodes GS2 channel binding, and rejects the reserved `m` extension.
-- `kdf` and `Pbkdf2`: Hi(), the SCRAM key and signature formulas, and a resumable PBKDF2-HMAC-SHA256 state machine.
-- `StoredSecret`: parses, formats, and derives the PostgreSQL `SCRAM-SHA-256$...` verifier string.
+- `Client`: builds client-first, parses server-first, derives the proof by blocking or incremental PBKDF2, verifies the server signature, and returns `error.ServerError` for a server-final `e=` value.
+- `Server`: parses client-first before lookup, enforces the selected mechanism and channel binding, verifies the proof, returns the recovered ClientKey, and maps failures with `Server.errorValue`.
+- `message`: parses and builds the four messages, validates the RFC 5802 ABNF including UTF-8 names, escapes SASL names, encodes GS2 channel binding, and rejects the reserved `m` extension with `error.ExtensionsNotSupported`.
+- `kdf` and `Pbkdf2`: Hi(), the SCRAM key and signature formulas, and a resumable PBKDF2-HMAC-SHA256 state machine over prekeyed HMAC padding.
+- `StoredSecret`: holds a server's salt, iteration count, StoredKey, and ServerKey, built from raw keys or a password; `parse` and `format` handle the PostgreSQL verifier string.
 
 Not implemented:
 
-- SASLprep (RFC 4013): usernames and passwords are used as given. Callers that need normalization must apply it before calling.
+- SASLprep (RFC 4013): usernames and passwords are used as given. The message layer rejects invalid UTF-8 in names; callers that need Unicode normalization must apply SASLprep before calling.
 - SCRAM-SHA-1: the library implements SHA-256 only.
 - Channel-binding data computation: the caller supplies the type and data, such as a certificate hash.
 - Random nonce generation: callers supply both nonces from their own entropy source.
@@ -58,11 +60,13 @@ exe.root_module.addImport("scram", scram.module("scram"));
 just ci
 ```
 
-Direnv loads the dev shell. `just` lists the recipes, `just ci` runs the tests and the lint, and `just fuzz 10M` fuzzes the parsers with Zig's built-in runner.
+Direnv loads the dev shell. `just` lists the recipes, `just ci` runs the tests, the lint, and a benchmark smoke run, and `just fuzz 10M` fuzzes the parsers with Zig's built-in runner. `just bench` measures `Hi()`, the incremental step path, both exchange sides, and the parsers.
+
+On a Neoverse-V3 host with the native Zig 0.17.1 build, 4096 iterations take about 307 us through `kdf.hi` and 311 us in 64-iteration `Pbkdf2.step` ticks. A server verification of the RFC 7677 exchange is about 751 ns. Native builds pick up std's hardware SHA-256 instructions; a baseline cross build uses the software path.
 
 ## License
 
-MIT. See `LICENSE`.
+MIT. See [LICENSE](LICENSE).
 
 ## How it's made
 

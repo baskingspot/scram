@@ -11,6 +11,7 @@ const stdx = @import("stdx");
 const base64 = stdx.base64.standard;
 const buffer = stdx.buffer;
 const fmt = stdx.fmt;
+const utf8 = stdx.utf8;
 
 const kdf = @import("kdf.zig");
 
@@ -28,7 +29,12 @@ pub const max_salt: usize = 128;
 pub const max_channel_binding_data: usize = 128;
 
 /// The syntax or capacity error shared by the message codecs.
-pub const Error = error{ InvalidFormat, NoSpaceLeft };
+pub const Error = error{
+    InvalidFormat,
+    NoSpaceLeft,
+    ExtensionsNotSupported,
+    InvalidUsernameEncoding,
+};
 
 /// A channel binding type and its external data.
 pub const Binding = struct {
@@ -76,10 +82,22 @@ pub const ClientFirst = struct {
     bare: []const u8,
 };
 
+/// Options for `parseClientFirst`.
+pub const ParseClientFirstOptions = struct {
+    /// Accept an empty username (`n=`). RFC 5802 requires at least one
+    /// character, but PostgreSQL carries the identity in its startup message
+    /// and sends an empty username.
+    allow_empty_username: bool = false,
+};
+
 /// Options for `buildClientFirst`.
 pub const ClientFirstOptions = struct {
-    /// The unescaped authentication identity. Empty is allowed.
+    /// The unescaped authentication identity. Empty is rejected unless
+    /// `allow_empty_username` is set.
     username: []const u8 = "",
+    /// Accept an empty username for a protocol that carries the identity out
+    /// of band, such as PostgreSQL.
+    allow_empty_username: bool = false,
     /// The client nonce. Printable ASCII excluding comma, non-empty.
     nonce: []const u8,
     /// The unescaped authorization identity, if any.
@@ -137,8 +155,17 @@ pub const ServerFinal = union(enum) {
 /// Parse a client-first-message.
 ///
 /// Validates the GS2 header, the SASL name escaping, the nonce character set,
-/// and the absence of the mandatory extension attribute `m`.
+/// and the absence of the mandatory extension attribute `m`. Rejects an empty
+/// username; use `parseClientFirstWith` to accept one.
 pub fn parseClientFirst(input: []const u8) Error!ClientFirst {
+    return parseClientFirstWith(input, .{});
+}
+
+/// Parse a client-first-message with options.
+pub fn parseClientFirstWith(
+    input: []const u8,
+    options: ParseClientFirstOptions,
+) Error!ClientFirst {
     const first_comma = mem.findScalar(u8, input, ',') orelse return error.InvalidFormat;
     const flag_part = input[0..first_comma];
     const flag: Gs2Flag = blk: {
@@ -165,10 +192,12 @@ pub fn parseClientFirst(input: []const u8) Error!ClientFirst {
     const gs2_header_end = first_comma + 1 + second_comma + 1;
     const bare = input[gs2_header_end..];
     if (bare.len == 0) return error.InvalidFormat;
+    if (mem.startsWith(u8, bare, "m=")) return error.ExtensionsNotSupported;
 
     const n_end = mem.findScalarPos(u8, bare, 0, ',') orelse return error.InvalidFormat;
     const username = mem.cutPrefix(u8, bare[0..n_end], "n=") orelse return error.InvalidFormat;
-    if (!isSaslName(username, true)) return error.InvalidFormat;
+    if (!utf8.validate(username)) return error.InvalidUsernameEncoding;
+    if (!isSaslName(username, options.allow_empty_username)) return error.InvalidFormat;
 
     const r_start = n_end + 1;
     if (r_start >= bare.len) return error.InvalidFormat;
@@ -194,6 +223,9 @@ pub fn parseClientFirst(input: []const u8) Error!ClientFirst {
 
 /// Build a client-first-message into `out`.
 pub fn buildClientFirst(out: []u8, options: ClientFirstOptions) Error!BuiltClientFirst {
+    if (options.username.len == 0 and !options.allow_empty_username) {
+        return error.InvalidFormat;
+    }
     var w: buffer.Slice(u8) = .init(out);
 
     switch (options.channel_binding) {
@@ -234,6 +266,7 @@ pub fn buildClientFirst(out: []u8, options: ClientFirstOptions) Error!BuiltClien
 /// iteration count with no leading zeros, and no mandatory extension `m`.
 /// The iteration cap for a client is applied by `Client`, not here.
 pub fn parseServerFirst(input: []const u8) Error!ServerFirst {
+    if (mem.startsWith(u8, input, "m=")) return error.ExtensionsNotSupported;
     const r_end = mem.findScalarPos(u8, input, 0, ',') orelse return error.InvalidFormat;
     const nonce = mem.cutPrefix(u8, input[0..r_end], "r=") orelse return error.InvalidFormat;
     if (!isPrintableNonEmpty(nonce)) return error.InvalidFormat;
@@ -453,6 +486,20 @@ pub fn channelBindingValue(
 ) Error![]const u8 {
     if (gs2_header.len > max_message) return error.NoSpaceLeft;
     if (cbind_data.len > max_channel_binding_data) return error.NoSpaceLeft;
+    const flag_end = mem.findScalar(u8, gs2_header, ',') orelse return error.InvalidFormat;
+    const flag = gs2_header[0..flag_end];
+    const uses_binding = blk: {
+        if (mem.eql(u8, flag, "n") or mem.eql(u8, flag, "y")) break :blk false;
+        if (mem.cutPrefix(u8, flag, "p=")) |name| {
+            if (!isCbName(name)) return error.InvalidFormat;
+            break :blk true;
+        }
+        return error.InvalidFormat;
+    };
+    if (uses_binding != (cbind_data.len != 0)) return error.InvalidFormat;
+    if (mem.findScalarPos(u8, gs2_header, flag_end + 1, ',') == null) {
+        return error.InvalidFormat;
+    }
     var input: [max_message + max_channel_binding_data]u8 = undefined;
     const total = gs2_header.len + cbind_data.len;
     @memcpy(input[0..gs2_header.len], gs2_header);
@@ -480,6 +527,7 @@ fn parseIterations(value: []const u8) Error!u32 {
 }
 
 fn appendEscaped(w: *buffer.Slice(u8), name: []const u8) Error!void {
+    if (!utf8.validate(name)) return error.InvalidFormat;
     for (name) |c| {
         if (c == 0) return error.InvalidFormat;
         if (c == '=') {
@@ -515,6 +563,7 @@ fn isCbName(name: []const u8) bool {
 }
 
 fn isSaslName(value: []const u8, allow_empty: bool) bool {
+    if (!utf8.validate(value)) return false;
     if (value.len == 0) return allow_empty;
     var i: usize = 0;
     while (i < value.len) {
@@ -534,6 +583,7 @@ fn isSaslName(value: []const u8, allow_empty: bool) bool {
 
 fn isValue(value: []const u8) bool {
     if (value.len == 0) return false;
+    if (!utf8.validate(value)) return false;
     for (value) |c| {
         if (c == 0 or c == ',') return false;
     }
@@ -541,6 +591,7 @@ fn isValue(value: []const u8) bool {
 }
 
 fn validateExtension(attr: []const u8, forbidden: []const u8) Error!void {
+    if (attr.len >= 1 and attr[0] == 'm') return error.ExtensionsNotSupported;
     if (attr.len < 3) return error.InvalidFormat;
     if (!isAlpha(attr[0]) or attr[1] != '=') return error.InvalidFormat;
     if (mem.findScalar(u8, forbidden, attr[0]) != null) return error.InvalidFormat;
@@ -607,14 +658,20 @@ test "client-first round-trip with escaping, authzid, and channel binding" {
     );
 }
 
-test "client-first accepts the PostgreSQL empty username" {
+test "empty username requires the explicit PostgreSQL opt-in" {
     var buf: [64]u8 = undefined;
+    try testing.expectError(error.InvalidFormat, buildClientFirst(&buf, .{
+        .username = "",
+        .nonce = "nonce",
+    }));
     const built = try buildClientFirst(&buf, .{
         .username = "",
         .nonce = "nonce",
+        .allow_empty_username = true,
     });
     try testing.expectEqualStrings("n,,n=,r=nonce", built.message);
-    const parsed = try parseClientFirst(built.message);
+    try testing.expectError(error.InvalidFormat, parseClientFirst(built.message));
+    const parsed = try parseClientFirstWith(built.message, .{ .allow_empty_username = true });
     try testing.expectEqualStrings("", parsed.username);
     try testing.expect(parsed.flag == .none);
 }
@@ -622,7 +679,10 @@ test "client-first accepts the PostgreSQL empty username" {
 test "client-first rejects malformed messages" {
     try testing.expectError(error.InvalidFormat, parseClientFirst(""));
     try testing.expectError(error.InvalidFormat, parseClientFirst("x,,n=user,r=nonce"));
-    try testing.expectError(error.InvalidFormat, parseClientFirst("n,,m=1,n=user,r=nonce"));
+    try testing.expectError(
+        error.ExtensionsNotSupported,
+        parseClientFirst("n,,m=1,n=user,r=nonce"),
+    );
     try testing.expectError(error.InvalidFormat, parseClientFirst("n,,n=us=er,r=nonce"));
     try testing.expectError(error.InvalidFormat, parseClientFirst("n,,n=user,r=no,nce"));
     try testing.expectError(error.InvalidFormat, parseClientFirst("n,,n=user,r="));
@@ -634,7 +694,14 @@ test "client-first rejects malformed messages" {
 test "client-first ignores optional extensions and rejects the mandatory one" {
     const parsed = try parseClientFirst("n,,n=user,r=nonce,x=1,y=two");
     try testing.expectEqualStrings("nonce", parsed.nonce);
-    try testing.expectError(error.InvalidFormat, parseClientFirst("n,,n=user,r=nonce,m=1"));
+    try testing.expectError(
+        error.ExtensionsNotSupported,
+        parseClientFirst("n,,n=user,r=nonce,m=1"),
+    );
+    try testing.expectError(
+        error.ExtensionsNotSupported,
+        parseClientFirst("n,,m=1,n=user,r=nonce"),
+    );
     try testing.expectError(error.InvalidFormat, parseClientFirst("n,,n=user,r=nonce,x=1,"));
 }
 
@@ -656,13 +723,56 @@ test "server-first rejects bad iteration counts and extensions" {
     try testing.expectError(error.InvalidFormat, parseServerFirst(prefix ++ "0"));
     try testing.expectError(error.InvalidFormat, parseServerFirst(prefix ++ "04096"));
     try testing.expectError(error.InvalidFormat, parseServerFirst(prefix ++ "+4096"));
+    try testing.expectError(error.InvalidFormat, parseServerFirst(prefix ++ "-1"));
     try testing.expectError(error.InvalidFormat, parseServerFirst(prefix ++ "4_096"));
     try testing.expectError(error.InvalidFormat, parseServerFirst(prefix ++ "4096 "));
+    try testing.expectError(error.InvalidFormat, parseServerFirst(prefix ++ ""));
+    try testing.expectError(error.InvalidFormat, parseServerFirst(prefix ++ "4294967296"));
+    try testing.expectEqual(
+        @as(u32, 4294967295),
+        (try parseServerFirst(prefix ++ "4294967295")).iterations,
+    );
     try testing.expectError(error.InvalidFormat, parseServerFirst(prefix ++ "99999999999"));
-    try testing.expectError(error.InvalidFormat, parseServerFirst(prefix ++ "4096,m=1"));
+    try testing.expectError(error.ExtensionsNotSupported, parseServerFirst(prefix ++ "4096,m=1"));
+    try testing.expectError(
+        error.ExtensionsNotSupported,
+        parseServerFirst("m=1,r=nonce,s=c2FsdA==,i=4096"),
+    );
     try testing.expectError(error.InvalidFormat, parseServerFirst("r=nonce,s=!!,i=4096"));
     try testing.expectError(error.InvalidFormat, parseServerFirst("r=nonce,s=,i=4096"));
     try testing.expectError(error.InvalidFormat, parseServerFirst("s=c2FsdA==,r=nonce,i=4096"));
+}
+
+test "non-canonical base64 is rejected everywhere" {
+    const proof = "dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ=";
+    try testing.expectError(
+        error.InvalidFormat,
+        parseServerFirst("r=nonce,s=c2FsdB==,i=4096"),
+    );
+    try testing.expectError(
+        error.InvalidFormat,
+        parseServerFirst("r=nonce,s=c2FsdA,i=4096"),
+    );
+    try testing.expectError(
+        error.InvalidFormat,
+        parseServerFirst("r=nonce,s=c2Fs dA==,i=4096"),
+    );
+    try testing.expectError(
+        error.InvalidFormat,
+        parseClientFinal("c=biwsAB==,r=nonce,p=" ++ proof),
+    );
+    try testing.expectError(
+        error.InvalidFormat,
+        parseClientFinal("c=biws,r=nonce,p=dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ"),
+    );
+    try testing.expectError(
+        error.InvalidFormat,
+        parseServerFinal("v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G5="),
+    );
+    try testing.expectError(
+        error.InvalidFormat,
+        parseServerFinal("v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4"),
+    );
 }
 
 test "server-first build matches the RFC 7677 example" {
@@ -713,7 +823,7 @@ test "client-final rejects missing proof, bad order, and mandatory extensions" {
         parseClientFinal("r=nonce,c=biws,p=" ++ proof),
     );
     try testing.expectError(
-        error.InvalidFormat,
+        error.ExtensionsNotSupported,
         parseClientFinal("c=biws,r=nonce,m=1,p=" ++ proof),
     );
     try testing.expectError(error.InvalidFormat, parseClientFinal("c=biws,r=nonce,p=AAAA"));
@@ -741,7 +851,7 @@ test "server-final parses verifier and error and rejects m" {
     try testing.expectError(error.InvalidFormat, parseServerFinal("x=1"));
     try testing.expectError(error.InvalidFormat, parseServerFinal("v=AAAA"));
     try testing.expectError(
-        error.InvalidFormat,
+        error.ExtensionsNotSupported,
         parseServerFinal("v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=,m=1"),
     );
     try testing.expectError(error.InvalidFormat, parseServerFinal(""));
@@ -815,13 +925,47 @@ test "SASL name escaping round-trips" {
     try testing.expectError(error.InvalidFormat, unescapeName(&decoded_buf, "a=2"));
     try testing.expectError(error.InvalidFormat, unescapeName(&decoded_buf, "a=X"));
     try testing.expectError(error.InvalidFormat, escapeName(&encoded_buf, "a\x00b"));
+    try testing.expectError(error.InvalidFormat, escapeName(&encoded_buf, "a\xffb"));
+}
+
+test "channel binding data must match the GS2 flag" {
+    var out: [128]u8 = undefined;
+    try testing.expectError(error.InvalidFormat, channelBindingValue(&out, "n,,", "x"));
+    try testing.expectError(error.InvalidFormat, channelBindingValue(&out, "y,,", "x"));
+    try testing.expectError(error.InvalidFormat, channelBindingValue(&out, "p=tls-unique,,", ""));
 }
 
 test "optional extensions are ignored" {
     const sf = try parseServerFirst("r=nonce,s=c2FsdA==,i=4096,x=ok");
     try testing.expectEqual(@as(u32, 4096), sf.iterations);
     try testing.expectError(
-        error.InvalidFormat,
+        error.ExtensionsNotSupported,
         parseServerFirst("r=nonce,s=c2FsdA==,i=4096,m=bad"),
+    );
+}
+
+test "ABNF value and saslname accept UTF-8 and reject bad encodings" {
+    // value-safe-char includes UTF8-2/3/4 and allows '=' in extensions.
+    const parsed = try parseClientFirst("n,,n=us\xc3\xa9r,r=nonce,x=a=b,y=caf\xc3\xa9");
+    try testing.expectEqualStrings("us\xc3\xa9r", parsed.username);
+    try testing.expectError(
+        error.InvalidUsernameEncoding,
+        parseClientFirst("n,,n=us\xc3,r=nonce"),
+    );
+    try testing.expectError(
+        error.InvalidUsernameEncoding,
+        parseClientFirst("n,,n=\xed\xa0\x80,r=nonce"),
+    );
+    try testing.expectError(error.InvalidFormat, parseClientFirst("n,,n=user,r=nonce,x=\xff"));
+    try testing.expectError(
+        error.InvalidFormat,
+        parseServerFirst("r=nonce,s=c2FsdA==,i=4096,x=\xff"),
+    );
+    try testing.expectError(error.InvalidFormat, parseClientFinal(
+        "c=biws,r=nonce,x=\xc0\xaf,p=dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ=",
+    ));
+    try testing.expectError(
+        error.InvalidFormat,
+        parseServerFinal("e=bad\xff"),
     );
 }

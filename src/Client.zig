@@ -32,9 +32,13 @@ pub const max_iterations: u32 = 1 << 20;
 
 /// Client construction options.
 pub const Options = struct {
-    /// The unescaped authentication identity. Empty sends `n=` and is what
-    /// PostgreSQL clients use because the startup message names the user.
-    username: []const u8 = "",
+    /// The unescaped authentication identity. Empty sends `n=` and requires
+    /// `allow_empty_username`; PostgreSQL clients use that because the startup
+    /// message names the user.
+    username: []const u8,
+    /// Accept an empty username for a protocol that carries the identity out
+    /// of band, such as PostgreSQL.
+    allow_empty_username: bool = false,
     /// The unescaped authorization identity, if any.
     authzid: ?[]const u8 = null,
     /// The client nonce. Printable ASCII excluding comma, non-empty. Callers
@@ -71,6 +75,7 @@ pub fn init(options: Options) !Client {
 
     const built = try Message.buildClientFirst(self.client_first.unusedCapacitySlice(), .{
         .username = options.username,
+        .allow_empty_username = options.allow_empty_username,
         .nonce = options.nonce,
         .authzid = options.authzid,
         .channel_binding = options.channel_binding,
@@ -111,22 +116,21 @@ pub fn finalResponse(
     password: []const u8,
 ) ![]const u8 {
     try self.beginFinalResponse(server_first, password);
-    _ = self.step(math.maxInt(u32));
-    assert(self.phase == .derived);
+    if (!self.step(self.pbkdf2.rounds)) return error.InvalidIterations;
     return self.finishFinalResponse();
 }
 
 /// Parse `server_first`, validate its nonce and iteration count, and start
 /// incremental PBKDF2 derivation.
 ///
-/// `password` is borrowed by the derivation state until `finishFinalResponse`
-/// returns. Keep it alive across the `step` calls.
+/// The password is expanded into keyed HMAC state here, so the caller can
+/// release or wipe it as soon as this returns.
 pub fn beginFinalResponse(
     self: *Client,
     server_first: []const u8,
     password: []const u8,
 ) !void {
-    assert(self.phase == .initial);
+    if (self.phase != .initial) return error.InvalidState;
     if (server_first.len > max_message) return error.NoSpaceLeft;
     self.server_first.clear();
     try self.server_first.appendSlice(server_first);
@@ -139,6 +143,11 @@ pub fn beginFinalResponse(
     const client_first = self.client_first.constSlice();
     const client_nonce = client_first[self.client_nonce_offset..][0..self.client_nonce_len];
     if (!mem.startsWith(u8, parsed.nonce, client_nonce)) return error.InvalidFormat;
+
+    const channel_binding = self.channel_binding.constSlice();
+    const final_needed = "c=".len + channel_binding.len + ",r=".len + parsed.nonce.len +
+        ",p=".len + base64.encodedLen(kdf.hash_length);
+    if (final_needed > max_message) return error.NoSpaceLeft;
 
     const server_first_ptr = self.server_first.constSlice().ptr;
     const nonce_offset = @intFromPtr(parsed.nonce.ptr) - @intFromPtr(server_first_ptr);
@@ -159,7 +168,8 @@ pub fn beginFinalResponse(
 }
 
 /// Run up to `iterations` PBKDF2 steps. Returns true when derivation is done;
-/// call `finishFinalResponse` after that.
+/// call `finishFinalResponse` after that. A count of zero performs no work
+/// and reports whether the derivation is already complete.
 pub fn step(self: *Client, iterations: u32) bool {
     assert(self.phase == .deriving);
     const done = self.pbkdf2.step(iterations);
@@ -170,7 +180,7 @@ pub fn step(self: *Client, iterations: u32) bool {
 /// Build the client-final-message from the completed derivation and remember
 /// the expected ServerSignature for `verifyServerFinal`.
 pub fn finishFinalResponse(self: *Client) ![]const u8 {
-    assert(self.phase == .derived);
+    if (self.phase != .derived) return error.InvalidState;
     var salted_password = self.pbkdf2.result();
     defer crypto.secureZero(u8, &salted_password);
     self.pbkdf2.clear();
@@ -219,14 +229,14 @@ pub fn finishFinalResponse(self: *Client) ![]const u8 {
 
 /// Verify a server-final-message against the remembered ServerSignature.
 ///
-/// A server error (`e=`) or a signature that does not match returns
-/// `error.InvalidFormat`.
+/// A server error (`e=`) returns `error.ServerError`; a malformed message or a
+/// signature that does not match returns `error.InvalidFormat`.
 pub fn verifyServerFinal(self: *const Client, server_final: []const u8) !void {
-    assert(self.phase == .final_ready);
+    if (self.phase != .final_ready) return error.InvalidState;
     const parsed = try Message.parseServerFinal(server_final);
     const verifier_b64 = switch (parsed) {
         .verifier => |value| value,
-        .server_error => return error.InvalidFormat,
+        .server_error => return error.ServerError,
     };
     const len = base64.decodedLen(verifier_b64) catch return error.InvalidFormat;
     if (len != kdf.hash_length) return error.InvalidFormat;
@@ -259,7 +269,7 @@ test "RFC 7677 client exchange" {
         error.InvalidFormat,
         client.verifyServerFinal("v=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="),
     );
-    try testing.expectError(error.InvalidFormat, client.verifyServerFinal("e=invalid-proof"));
+    try testing.expectError(error.ServerError, client.verifyServerFinal("e=invalid-proof"));
 }
 
 test "incremental client exchange matches the RFC 7677 vector" {
@@ -286,12 +296,27 @@ test "client rejects a server nonce without the client nonce prefix" {
 }
 
 test "client bounds server iteration counts" {
-    var client: Client = try .init(.{ .nonce = "nonce" });
+    var client: Client = try .init(.{ .username = "user", .nonce = "nonce" });
     try testing.expectError(
         error.InvalidFormat,
         client.beginFinalResponse("r=nonceserver,s=c2FsdA==,i=1048577", "pencil"),
     );
-    var client2: Client = try .init(.{ .nonce = "nonce" });
+    var client2: Client = try .init(.{ .username = "user", .nonce = "nonce" });
     try client2.beginFinalResponse("r=nonceserver,s=c2FsdA==,i=1048576", "pencil");
     try testing.expect(!client2.step(0));
+}
+
+test "client rejects a server nonce that cannot fit the client-final message" {
+    var client: Client = try .init(.{ .username = "user", .nonce = "nonce" });
+    var server_first_buf: [max_message]u8 = undefined;
+    const suffix = ",s=c2FsdA==,i=4096";
+    const nonce_len = max_message - "r=".len - suffix.len;
+    @memcpy(server_first_buf[0..2], "r=");
+    @memcpy(server_first_buf[2..7], "nonce");
+    @memset(server_first_buf[7..][0 .. nonce_len - "nonce".len], 'A');
+    @memcpy(server_first_buf[2 + nonce_len ..][0..suffix.len], suffix);
+    try testing.expectError(
+        error.NoSpaceLeft,
+        client.beginFinalResponse(&server_first_buf, "pencil"),
+    );
 }

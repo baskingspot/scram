@@ -7,11 +7,10 @@
 
 const std = @import("std");
 const crypto = std.crypto;
-const HmacSha256 = crypto.auth.hmac.sha2.HmacSha256;
 const Sha256 = crypto.hash.sha2.Sha256;
-const math = std.math;
 const testing = std.testing;
 
+const HmacSha256 = @import("HmacSha256.zig");
 const Pbkdf2 = @import("Pbkdf2.zig");
 
 /// The length of a SHA-256 digest in bytes.
@@ -19,6 +18,7 @@ pub const hash_length = Sha256.digest_length;
 
 /// A SHA-256 digest (32 bytes).
 pub const Hash = [hash_length]u8;
+const VectorHash = @Vector(32, u8);
 
 /// Keys derived from a raw password and salt.
 pub const Keys = struct {
@@ -35,9 +35,10 @@ pub const Keys = struct {
 /// Returns `error.InvalidIterations` when `iterations` is zero.
 pub fn hi(password: []const u8, salt: []const u8, iterations: u32) error{InvalidIterations}!Hash {
     var pbkdf2 = try Pbkdf2.init(password, salt, iterations);
-    defer pbkdf2.clear();
-    _ = pbkdf2.step(math.maxInt(u32));
-    return pbkdf2.result();
+    _ = pbkdf2.step(iterations);
+    const salted_password = pbkdf2.result();
+    pbkdf2.clear();
+    return salted_password;
 }
 
 /// Derive ClientKey, StoredKey, and ServerKey from a salted password.
@@ -79,9 +80,9 @@ pub fn clientSignature(stored_key: *const Hash, auth_message: []const u8) Hash {
 
 /// ClientProof = ClientKey XOR ClientSignature.
 pub fn clientProof(client_key: *const Hash, client_signature: *const Hash) Hash {
-    const key_vec: @Vector(32, u8) = client_key.*;
-    const signature_vec: @Vector(32, u8) = client_signature.*;
-    return key_vec ^ signature_vec;
+    const key: VectorHash = client_key.*;
+    const signature: VectorHash = client_signature.*;
+    return key ^ signature;
 }
 
 /// Recover ClientKey = ClientProof XOR ClientSignature.

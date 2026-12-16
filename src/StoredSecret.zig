@@ -36,6 +36,8 @@ server_key: Hash,
 /// Parse a PostgreSQL SCRAM verifier string.
 ///
 /// `SCRAM-SHA-256$<iterations>:<base64 salt>$<base64 StoredKey>:<base64 ServerKey>`.
+/// This text form is PostgreSQL's; the RFC 5802 authentication information
+/// itself is the four fields in this struct.
 pub fn parse(text: []const u8) Error!StoredSecret {
     const scheme, const rest = mem.cutScalar(u8, text, '$') orelse return error.InvalidFormat;
     if (!mem.eql(u8, scheme, "SCRAM-SHA-256")) return error.InvalidFormat;
@@ -92,6 +94,29 @@ pub fn format(self: *const StoredSecret, out: []u8) Error![]const u8 {
     return w.constSlice();
 }
 
+/// Build a verifier from raw authentication information. This is the generic
+/// RFC 5802 server input; `parse` and `format` speak PostgreSQL's text form.
+///
+/// `salt` must be 1 to `max_salt` bytes. `iterations` must be positive.
+pub fn fromKeys(
+    salt: []const u8,
+    iterations: u32,
+    stored_key: Hash,
+    server_key: Hash,
+) Error!StoredSecret {
+    if (salt.len == 0) return error.InvalidFormat;
+    if (salt.len > max_salt) return error.NoSpaceLeft;
+    if (iterations == 0) return error.InvalidIterations;
+    var secret: StoredSecret = .{
+        .iterations = iterations,
+        .salt = .empty,
+        .stored_key = stored_key,
+        .server_key = server_key,
+    };
+    try secret.salt.appendSlice(salt);
+    return secret;
+}
+
 /// Derive a verifier from a password, salt, and iteration count.
 ///
 /// `salt` must be 1 to `max_salt` bytes. `iterations` must be positive.
@@ -100,19 +125,9 @@ pub fn fromPassword(
     salt: []const u8,
     iterations: u32,
 ) Error!StoredSecret {
-    if (salt.len == 0) return error.InvalidFormat;
-    if (salt.len > max_salt) return error.NoSpaceLeft;
     var keys = try kdf.deriveKeys(password, salt, iterations);
     defer crypto.secureZero(u8, mem.asBytes(&keys));
-
-    var secret: StoredSecret = .{
-        .iterations = iterations,
-        .salt = .empty,
-        .stored_key = keys.stored_key,
-        .server_key = keys.server_key,
-    };
-    try secret.salt.appendSlice(salt);
-    return secret;
+    return fromKeys(salt, iterations, keys.stored_key, keys.server_key);
 }
 
 fn decodeKey(encoded: []const u8) Error!Hash {
@@ -201,5 +216,26 @@ test "fromPassword rejects empty salt and zero iterations" {
     try testing.expectError(
         error.InvalidIterations,
         StoredSecret.fromPassword("pencil", "salt", 0),
+    );
+}
+
+test "fromKeys builds the same verifier as the PostgreSQL string" {
+    const text = "SCRAM-SHA-256$4096:W22ZaJ0SNY7soEsUEjb6gQ==$" ++
+        "WG5d8oPm3OtcPnkdi4Uo7BkeZkBFzpcXkuLmtbsT4qY=:" ++
+        "wfPLwcE6nTWhTAmQ7tl2KeoiWGPlZqQxSrmfPwDl2dU=";
+    const parsed = try parse(text);
+    const built = try fromKeys(
+        parsed.salt.constSlice(),
+        parsed.iterations,
+        parsed.stored_key,
+        parsed.server_key,
+    );
+    try testing.expectEqual(parsed.iterations, built.iterations);
+    try testing.expectEqualSlices(u8, parsed.salt.constSlice(), built.salt.constSlice());
+    try testing.expectEqualSlices(u8, &parsed.stored_key, &built.stored_key);
+    try testing.expectEqualSlices(u8, &parsed.server_key, &built.server_key);
+    try testing.expectError(
+        error.InvalidIterations,
+        fromKeys("salt", 0, parsed.stored_key, parsed.server_key),
     );
 }

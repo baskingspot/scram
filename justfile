@@ -19,7 +19,7 @@ fuzz LIMIT="10M":
 [group("lint")]
 lint:
     ziglint
-    ziglint fmt --check src build.zig
+    ziglint fmt --check src bench build.zig
     nix fmt -- --ci
     oxfmt --check README.md AGENTS.md .github
     actionlint
@@ -29,11 +29,21 @@ lint:
 [doc("Format everything lint checks")]
 [group("lint")]
 fmt:
-    ziglint fmt src build.zig
+    ziglint fmt src bench build.zig
     nix fmt
     oxfmt README.md AGENTS.md .github
     just --fmt
 
+[doc("Run benchmarks (fast by default); args pass to the binary: just bench -- --benchtime=250ms --filter=Pbkdf2")]
+[group("bench")]
+bench *ARGS:
+    zig build bench -- {{ ARGS }}
+
+[doc("Run every benchmark once: proves the suite builds and runs, without measuring")]
+[group("bench")]
+bench-smoke:
+    zig build bench -- --benchtime=8x --count=1 --no-env
+
 [doc("Everything CI runs")]
 [group("ci")]
-ci: test lint
+ci: test lint bench-smoke

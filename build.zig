@@ -41,4 +41,26 @@ pub fn build(b: *std.Build) void {
     const run_fuzz = b.addRunArtifact(fuzz_tests);
     const fuzz_step = b.step("fuzz", "Fuzz the parsers (built-in test runner)");
     fuzz_step.dependOn(&run_fuzz.step);
+
+    // The benchmark suite. testingx's engine builds it fast by default; the
+    // library and its stdx dependency run at the same level.
+    if (b.lazyImport(@This(), "testingx")) |testingx| {
+        const testingx_module = testingx_dep orelse unreachable;
+        const stdx_bench_dep = b.dependency("stdx", .{ .target = target, .optimize = .fast });
+        const bench_lib = b.createModule(.{
+            .root_source_file = b.path("src/root.zig"),
+            .target = target,
+            .optimize = .fast,
+            .imports = &.{.{ .name = "stdx", .module = stdx_bench_dep.module("stdx") }},
+        });
+        const run_bench = testingx.addBench(b, .{
+            .module = testingx_module.module("testingx"),
+            .root_source_file = b.path("bench/bench.zig"),
+            .target = target,
+            .imports = &.{.{ .name = "scram", .module = bench_lib }},
+        });
+        run_bench.addPassthruArgs();
+        const bench_step = b.step("bench", "Run benchmarks");
+        bench_step.dependOn(&run_bench.step);
+    }
 }
