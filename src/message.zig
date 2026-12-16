@@ -351,7 +351,7 @@ pub fn parseClientFinal(input: []const u8) Error!ClientFinal {
 /// Parse a client-final-message with options.
 pub fn parseClientFinalWith(input: []const u8, options: ParseOptions) Error!ClientFinal {
     const check = options.validation == .strict;
-    const p_comma = mem.findScalarLast(u8, input, ',') orelse return error.InvalidFormat;
+    const p_comma = stdx.mem.findScalarLast(u8, input, ',') orelse return error.InvalidFormat;
     const p_start = p_comma + 1;
     if (p_start >= input.len) return error.InvalidFormat;
     const proof_b64 = mem.cutPrefix(u8, input[p_start..], "p=") orelse
