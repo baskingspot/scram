@@ -28,7 +28,7 @@ This project is incubating. It is unstable, its API will change, and it is not r
 
 - `Client`: builds client-first, parses server-first, derives the proof by blocking or incremental PBKDF2, verifies the server signature, and returns `error.ServerError` for a server-final `e=` value.
 - `Server`: parses client-first before lookup, enforces the selected mechanism and channel binding, verifies the proof, returns the recovered ClientKey, and maps failures with `Server.errorValue`.
-- `message`: parses and builds the four messages, validates the RFC 5802 ABNF including UTF-8 names, escapes SASL names, encodes GS2 channel binding, and rejects the reserved `m` extension with `error.ExtensionsNotSupported`.
+- `message`: parses and builds the four messages, validates the RFC 5802 ABNF including UTF-8 names, escapes SASL names, encodes GS2 channel binding, and rejects the reserved `m` extension with `error.ExtensionsNotSupported`. `parse*With` accepts `.{ .validation = .trusted }` to skip syntax checks for bytes the caller already trusts.
 - `kdf` and `Pbkdf2`: Hi(), the SCRAM key and signature formulas, and a resumable PBKDF2-HMAC-SHA256 state machine over prekeyed HMAC padding.
 - `StoredSecret`: holds a server's salt, iteration count, StoredKey, and ServerKey, built from raw keys or a password; `parse` and `format` handle the PostgreSQL verifier string.
 

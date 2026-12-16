@@ -6,6 +6,13 @@ const scram = @import("scram");
 const testingx = @import("testingx");
 
 const client_first = "n,,n=user,r=rOprNGfwEbeRWgbNEkqO";
+const long_client_first = blk: {
+    var bytes: [5 + 200 + 8]u8 = undefined;
+    @memcpy(bytes[0..5], "n,,n=");
+    @memset(bytes[5..205], 'a');
+    @memcpy(bytes[205..213], ",r=nonce");
+    break :blk bytes;
+};
 const server_first = "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0," ++
     "s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096";
 const client_final = "c=biws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0," ++
@@ -20,6 +27,27 @@ pub fn benchmarkParseClientFirst(b: *testingx.B) !void {
     defer b.keepAlive(sink);
     while (try b.loop()) {
         const parsed = try scram.message.parseClientFirst(b.blackBox(client_first));
+        sink +%= parsed.username.len + parsed.nonce.len;
+    }
+}
+
+pub fn benchmarkParseClientFirstLong(b: *testingx.B) !void {
+    var sink: usize = 0;
+    defer b.keepAlive(sink);
+    while (try b.loop()) {
+        const parsed = try scram.message.parseClientFirst(b.blackBox(&long_client_first));
+        sink +%= parsed.username.len + parsed.nonce.len;
+    }
+}
+
+pub fn benchmarkParseClientFirstLongTrusted(b: *testingx.B) !void {
+    var sink: usize = 0;
+    defer b.keepAlive(sink);
+    while (try b.loop()) {
+        const parsed = try scram.message.parseClientFirstWith(
+            b.blackBox(&long_client_first),
+            .{ .validation = .trusted },
+        );
         sink +%= parsed.username.len + parsed.nonce.len;
     }
 }

@@ -18,7 +18,9 @@ All notable changes to scram are recorded here. The format follows
 - `message`: parse and build client-first, server-first, client-final, and
   server-final messages, escape SASL names, validate the RFC 5802 ABNF
   including UTF-8, encode GS2 channel binding, and reject `m=` with
-  `error.ExtensionsNotSupported`.
+  `error.ExtensionsNotSupported`. `parseClientFirstWith`, `parseServerFirstWith`,
+  `parseClientFinalWith`, and `parseServerFinalWith` accept
+  `.{ .validation = .trusted }` to skip syntax checks for trusted input.
 - `kdf` and `Pbkdf2`: Hi(), the SCRAM signature formulas, and a resumable
   PBKDF2-HMAC-SHA256 state machine. `Pbkdf2.step(n)` performs at most `n`
   iterations and exposes `done()` and `remaining()`.

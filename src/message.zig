@@ -82,12 +82,31 @@ pub const ClientFirst = struct {
     bare: []const u8,
 };
 
+/// Validation level for the message parsers.
+pub const Validation = enum {
+    /// Enforce the RFC 5802 ABNF: UTF-8 names and values, character ranges,
+    /// canonical base64, extension grammar, and the reserved `m` attribute.
+    strict,
+    /// Trust the input. Skip syntax checks that are not needed to locate the
+    /// fields. Use only for bytes already validated or produced by a trusted
+    /// peer.
+    trusted,
+};
+
+/// Options shared by the message parsers.
+pub const ParseOptions = struct {
+    /// Syntax check level. The default rejects malformed input.
+    validation: Validation = .strict,
+};
+
 /// Options for `parseClientFirst`.
 pub const ParseClientFirstOptions = struct {
     /// Accept an empty username (`n=`). RFC 5802 requires at least one
     /// character, but PostgreSQL carries the identity in its startup message
     /// and sends an empty username.
     allow_empty_username: bool = false,
+    /// Syntax check level. The default rejects malformed input.
+    validation: Validation = .strict,
 };
 
 /// Options for `buildClientFirst`.
@@ -168,11 +187,12 @@ pub fn parseClientFirstWith(
 ) Error!ClientFirst {
     const first_comma = mem.findScalar(u8, input, ',') orelse return error.InvalidFormat;
     const flag_part = input[0..first_comma];
+    const check = options.validation == .strict;
     const flag: Gs2Flag = blk: {
         if (mem.eql(u8, flag_part, "n")) break :blk .none;
         if (mem.eql(u8, flag_part, "y")) break :blk .not_offered;
         if (mem.cutPrefix(u8, flag_part, "p=")) |name| {
-            if (!isCbName(name)) return error.InvalidFormat;
+            if (check and !isCbName(name)) return error.InvalidFormat;
             break :blk .{ .used = name };
         }
         return error.InvalidFormat;
@@ -185,30 +205,36 @@ pub fn parseClientFirstWith(
         null
     else blk: {
         const value = mem.cutPrefix(u8, authzid_part, "a=") orelse return error.InvalidFormat;
-        if (!isSaslName(value, false)) return error.InvalidFormat;
+        if (check and !isSaslName(value, false)) return error.InvalidFormat;
         break :blk value;
     };
 
     const gs2_header_end = first_comma + 1 + second_comma + 1;
     const bare = input[gs2_header_end..];
     if (bare.len == 0) return error.InvalidFormat;
-    if (mem.startsWith(u8, bare, "m=")) return error.ExtensionsNotSupported;
+    if (check and mem.startsWith(u8, bare, "m=")) return error.ExtensionsNotSupported;
 
     const n_end = mem.findScalarPos(u8, bare, 0, ',') orelse return error.InvalidFormat;
     const username = mem.cutPrefix(u8, bare[0..n_end], "n=") orelse return error.InvalidFormat;
-    if (!validUtf8(username)) return error.InvalidUsernameEncoding;
-    if (!isSaslNameSyntax(username, options.allow_empty_username)) return error.InvalidFormat;
+    if (check) {
+        if (!validUtf8(username)) return error.InvalidUsernameEncoding;
+        if (!isSaslNameSyntax(username, options.allow_empty_username)) {
+            return error.InvalidFormat;
+        }
+    }
 
     const r_start = n_end + 1;
     if (r_start >= bare.len) return error.InvalidFormat;
     const r_end_opt = mem.findScalarPos(u8, bare, r_start, ',');
     const r_end = r_end_opt orelse bare.len;
     const nonce = mem.cutPrefix(u8, bare[r_start..r_end], "r=") orelse return error.InvalidFormat;
-    if (!isPrintableNonEmpty(nonce)) return error.InvalidFormat;
+    if (check and !isPrintableNonEmpty(nonce)) return error.InvalidFormat;
 
     if (r_end_opt) |end| {
-        if (end + 1 >= bare.len) return error.InvalidFormat;
-        try validateExtensions(bare, end + 1, "mnr");
+        if (check) {
+            if (end + 1 >= bare.len) return error.InvalidFormat;
+            try validateExtensions(bare, end + 1, "mnr");
+        }
     }
 
     return .{
@@ -266,10 +292,16 @@ pub fn buildClientFirst(out: []u8, options: ClientFirstOptions) Error!BuiltClien
 /// iteration count with no leading zeros, and no mandatory extension `m`.
 /// The iteration cap for a client is applied by `Client`, not here.
 pub fn parseServerFirst(input: []const u8) Error!ServerFirst {
-    if (mem.startsWith(u8, input, "m=")) return error.ExtensionsNotSupported;
+    return parseServerFirstWith(input, .{});
+}
+
+/// Parse a server-first-message with options.
+pub fn parseServerFirstWith(input: []const u8, options: ParseOptions) Error!ServerFirst {
+    const check = options.validation == .strict;
+    if (check and mem.startsWith(u8, input, "m=")) return error.ExtensionsNotSupported;
     const r_end = mem.findScalarPos(u8, input, 0, ',') orelse return error.InvalidFormat;
     const nonce = mem.cutPrefix(u8, input[0..r_end], "r=") orelse return error.InvalidFormat;
-    if (!isPrintableNonEmpty(nonce)) return error.InvalidFormat;
+    if (check and !isPrintableNonEmpty(nonce)) return error.InvalidFormat;
 
     const s_start = r_end + 1;
     if (s_start >= input.len) return error.InvalidFormat;
@@ -277,8 +309,10 @@ pub fn parseServerFirst(input: []const u8) Error!ServerFirst {
         return error.InvalidFormat;
     const salt_b64 = mem.cutPrefix(u8, input[s_start..s_end], "s=") orelse
         return error.InvalidFormat;
-    const salt_len = try validateBase64(max_salt, salt_b64);
-    if (salt_len == 0) return error.InvalidFormat;
+    if (check) {
+        const salt_len = try validateBase64(max_salt, salt_b64);
+        if (salt_len == 0) return error.InvalidFormat;
+    }
 
     const i_start = s_end + 1;
     if (i_start >= input.len) return error.InvalidFormat;
@@ -289,8 +323,10 @@ pub fn parseServerFirst(input: []const u8) Error!ServerFirst {
     const iterations = try parseIterations(iterations_str);
 
     if (i_end_opt) |end| {
-        if (end + 1 >= input.len) return error.InvalidFormat;
-        try validateExtensions(input, end + 1, "mrsi");
+        if (check) {
+            if (end + 1 >= input.len) return error.InvalidFormat;
+            try validateExtensions(input, end + 1, "mrsi");
+        }
     }
 
     return .{
@@ -335,20 +371,28 @@ pub fn buildServerFirst(out: []u8, options: ServerFirstOptions) Error![]const u8
 /// Enforces the `c`, `r`, `[, extensions]`, `p` order, canonical base64 for
 /// `c` and `p`, an exact 32-byte proof, and no mandatory extension `m`.
 pub fn parseClientFinal(input: []const u8) Error!ClientFinal {
+    return parseClientFinalWith(input, .{});
+}
+
+/// Parse a client-final-message with options.
+pub fn parseClientFinalWith(input: []const u8, options: ParseOptions) Error!ClientFinal {
+    const check = options.validation == .strict;
     const p_comma = mem.findScalarLast(u8, input, ',') orelse return error.InvalidFormat;
     const p_start = p_comma + 1;
     if (p_start >= input.len) return error.InvalidFormat;
     const proof_b64 = mem.cutPrefix(u8, input[p_start..], "p=") orelse
         return error.InvalidFormat;
-    try validateBase64Exact(kdf.hash_length, proof_b64);
+    if (check) try validateBase64Exact(kdf.hash_length, proof_b64);
     const without_proof = input[0..p_comma];
 
     const c_end = mem.findScalarPos(u8, without_proof, 0, ',') orelse
         return error.InvalidFormat;
     const channel_binding_b64 = mem.cutPrefix(u8, without_proof[0..c_end], "c=") orelse
         return error.InvalidFormat;
-    const cbind_len = try validateBase64(max_message, channel_binding_b64);
-    if (cbind_len < 3) return error.InvalidFormat;
+    if (check) {
+        const cbind_len = try validateBase64(max_message, channel_binding_b64);
+        if (cbind_len < 3) return error.InvalidFormat;
+    }
 
     const r_start = c_end + 1;
     if (r_start >= without_proof.len) return error.InvalidFormat;
@@ -356,11 +400,13 @@ pub fn parseClientFinal(input: []const u8) Error!ClientFinal {
     const r_end = r_end_opt orelse without_proof.len;
     const nonce = mem.cutPrefix(u8, without_proof[r_start..r_end], "r=") orelse
         return error.InvalidFormat;
-    if (!isPrintableNonEmpty(nonce)) return error.InvalidFormat;
+    if (check and !isPrintableNonEmpty(nonce)) return error.InvalidFormat;
 
     if (r_end_opt) |end| {
-        if (end + 1 >= without_proof.len) return error.InvalidFormat;
-        try validateExtensions(without_proof, end + 1, "mcrp");
+        if (check) {
+            if (end + 1 >= without_proof.len) return error.InvalidFormat;
+            try validateExtensions(without_proof, end + 1, "mcrp");
+        }
     }
 
     return .{
@@ -408,23 +454,31 @@ pub fn buildClientFinal(
 /// Accepts a verifier `v=` or a server error `e=`, followed by optional
 /// extensions. Rejects the mandatory extension `m`.
 pub fn parseServerFinal(input: []const u8) Error!ServerFinal {
+    return parseServerFinalWith(input, .{});
+}
+
+/// Parse a server-final-message with options.
+pub fn parseServerFinalWith(input: []const u8, options: ParseOptions) Error!ServerFinal {
+    const check = options.validation == .strict;
     if (input.len == 0) return error.InvalidFormat;
     const first_end = mem.findScalar(u8, input, ',');
     const first = if (first_end) |end| input[0..end] else input;
     var result: ServerFinal = undefined;
     if (mem.cutPrefix(u8, first, "v=")) |verifier_b64| {
-        try validateBase64Exact(kdf.hash_length, verifier_b64);
+        if (check) try validateBase64Exact(kdf.hash_length, verifier_b64);
         result = .{ .verifier = verifier_b64 };
     } else if (mem.cutPrefix(u8, first, "e=")) |value| {
-        if (!isValue(value)) return error.InvalidFormat;
+        if (check and !isValue(value)) return error.InvalidFormat;
         result = .{ .server_error = value };
     } else {
         return error.InvalidFormat;
     }
 
     if (first_end) |end| {
-        if (end + 1 >= input.len) return error.InvalidFormat;
-        try validateExtensions(input, end + 1, "mve");
+        if (check) {
+            if (end + 1 >= input.len) return error.InvalidFormat;
+            try validateExtensions(input, end + 1, "mve");
+        }
     }
     return result;
 }
@@ -563,8 +617,16 @@ fn isCbName(name: []const u8) bool {
 }
 
 fn validUtf8(value: []const u8) bool {
-    for (value) |c| {
-        if (c >= 0x80) return utf8.validate(value);
+    // Most SASL names and extension values are ASCII. Skip 32 bytes at a time
+    // on the vector unit and enter the UTF-8 DFA only when a high bit appears.
+    const V = @Vector(32, u8);
+    var i: usize = 0;
+    while (i + 32 <= value.len) : (i += 32) {
+        const chunk: V = value[i..][0..32].*;
+        if ((@reduce(.Or, chunk) & 0x80) != 0) return utf8.validate(value);
+    }
+    while (i < value.len) : (i += 1) {
+        if (value[i] & 0x80 != 0) return utf8.validate(value);
     }
     return true;
 }
@@ -944,6 +1006,42 @@ test "channel binding data must match the GS2 flag" {
     try testing.expectError(error.InvalidFormat, channelBindingValue(&out, "n,,", "x"));
     try testing.expectError(error.InvalidFormat, channelBindingValue(&out, "y,,", "x"));
     try testing.expectError(error.InvalidFormat, channelBindingValue(&out, "p=tls-unique,,", ""));
+}
+
+test "trusted parsing skips syntax checks" {
+    const bad_utf8 = parseClientFirstWith("n,,n=\xff,r=nonce", .{ .validation = .trusted });
+    try testing.expectEqualStrings("\xff", (try bad_utf8).username);
+    try testing.expectError(error.InvalidUsernameEncoding, parseClientFirst("n,,n=\xff,r=nonce"));
+
+    const bad_ext = try parseClientFirstWith(
+        "n,,n=user,r=nonce,m=1",
+        .{ .validation = .trusted },
+    );
+    try testing.expectEqualStrings("nonce", bad_ext.nonce);
+    try testing.expectError(
+        error.ExtensionsNotSupported,
+        parseClientFirst("n,,n=user,r=nonce,m=1"),
+    );
+
+    const bad_salt = try parseServerFirstWith(
+        "r=nonce,s=!!,i=1",
+        .{ .validation = .trusted },
+    );
+    try testing.expectEqualStrings("!!", bad_salt.salt_b64);
+    try testing.expectEqual(@as(u32, 1), bad_salt.iterations);
+    try testing.expectError(error.InvalidFormat, parseServerFirst("r=nonce,s=!!,i=1"));
+
+    const bad_final = try parseClientFinalWith(
+        "c=!!,r=nonce,p=!!",
+        .{ .validation = .trusted },
+    );
+    try testing.expectEqualStrings("!!", bad_final.proof_b64);
+    try testing.expectEqualStrings("!!", bad_final.channel_binding_b64);
+    try testing.expectError(error.InvalidFormat, parseClientFinal("c=!!,r=nonce,p=!!"));
+
+    const bad_verifier = try parseServerFinalWith("v=!!", .{ .validation = .trusted });
+    try testing.expectEqualStrings("!!", bad_verifier.verifier);
+    try testing.expectError(error.InvalidFormat, parseServerFinal("v=!!"));
 }
 
 test "optional extensions are ignored" {
