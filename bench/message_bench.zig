@@ -5,7 +5,8 @@
 const scram = @import("scram");
 const testingx = @import("testingx");
 
-const client_first = "n,,n=user,r=rOprNGfwEbeRWgbNEkqO";
+const vectors = @import("vectors.zig");
+
 const long_client_first = blk: {
     var bytes: [5 + 200 + 8]u8 = undefined;
     @memcpy(bytes[0..5], "n,,n=");
@@ -13,20 +14,12 @@ const long_client_first = blk: {
     @memcpy(bytes[205..213], ",r=nonce");
     break :blk bytes;
 };
-const server_first = "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0," ++
-    "s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096";
-const client_final = "c=biws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0," ++
-    "p=dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ=";
-const server_final = "v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=";
-const secret = "SCRAM-SHA-256$4096:W22ZaJ0SNY7soEsUEjb6gQ==$" ++
-    "WG5d8oPm3OtcPnkdi4Uo7BkeZkBFzpcXkuLmtbsT4qY=:" ++
-    "wfPLwcE6nTWhTAmQ7tl2KeoiWGPlZqQxSrmfPwDl2dU=";
 
 pub fn benchmarkParseClientFirst(b: *testingx.B) !void {
     var sink: usize = 0;
     defer b.keepAlive(sink);
     while (try b.loop()) {
-        const parsed = try scram.message.parseClientFirst(b.blackBox(client_first));
+        const parsed = try scram.message.parseClientFirst(b.blackBox(vectors.client_first));
         sink +%= parsed.username.len + parsed.nonce.len;
     }
 }
@@ -56,7 +49,7 @@ pub fn benchmarkParseServerFirst(b: *testingx.B) !void {
     var sink: usize = 0;
     defer b.keepAlive(sink);
     while (try b.loop()) {
-        const parsed = try scram.message.parseServerFirst(b.blackBox(server_first));
+        const parsed = try scram.message.parseServerFirst(b.blackBox(vectors.server_first));
         sink +%= parsed.nonce.len + parsed.iterations;
     }
 }
@@ -65,7 +58,7 @@ pub fn benchmarkParseClientFinal(b: *testingx.B) !void {
     var sink: usize = 0;
     defer b.keepAlive(sink);
     while (try b.loop()) {
-        const parsed = try scram.message.parseClientFinal(b.blackBox(client_final));
+        const parsed = try scram.message.parseClientFinal(b.blackBox(vectors.client_final));
         sink +%= parsed.nonce.len + parsed.proof_b64.len;
     }
 }
@@ -74,7 +67,7 @@ pub fn benchmarkParseServerFinal(b: *testingx.B) !void {
     var sink: usize = 0;
     defer b.keepAlive(sink);
     while (try b.loop()) {
-        const parsed = try scram.message.parseServerFinal(b.blackBox(server_final));
+        const parsed = try scram.message.parseServerFinal(b.blackBox(vectors.server_final));
         sink +%= parsed.verifier.len;
     }
 }
@@ -83,7 +76,7 @@ pub fn benchmarkParseStoredSecret(b: *testingx.B) !void {
     var sink: usize = 0;
     defer b.keepAlive(sink);
     while (try b.loop()) {
-        const parsed = try scram.StoredSecret.parse(b.blackBox(secret));
+        const parsed = try scram.StoredSecret.parse(b.blackBox(vectors.stored_secret));
         sink +%= parsed.salt.len + parsed.iterations;
     }
 }

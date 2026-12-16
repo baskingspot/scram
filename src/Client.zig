@@ -7,7 +7,6 @@
 const std = @import("std");
 const crypto = std.crypto;
 const assert = std.debug.assert;
-const math = std.math;
 const mem = std.mem;
 const testing = std.testing;
 
@@ -15,15 +14,24 @@ const stdx = @import("stdx");
 const base64 = stdx.base64.standard;
 const buffer = stdx.buffer;
 
+const codec = @import("codec.zig");
 const kdf = @import("kdf.zig");
 const Hash = kdf.Hash;
 const Message = @import("message.zig");
 const Pbkdf2 = @import("Pbkdf2.zig");
+const Span = @import("Span.zig");
+const test_vectors = @import("test_vectors.zig");
 
 /// The message capacity inherited from `message.max_message`.
 pub const max_message = Message.max_message;
 
 const Client = @This();
+
+/// Errors returned by the client exchange state machine.
+pub const Error = Message.Error || error{
+    InvalidState,
+    ServerError,
+};
 
 /// The largest server iteration count a client accepts. RFC 5802 sets no
 /// maximum, and a hostile server can send a large count to pin a core in
@@ -58,13 +66,11 @@ expected_server_signature: Hash,
 pbkdf2: Pbkdf2 = undefined,
 phase: Phase = .initial,
 gs2_header_len: u16 = 0,
-client_nonce_offset: u16 = 0,
-client_nonce_len: u16 = 0,
-server_nonce_offset: u16 = 0,
-server_nonce_len: u16 = 0,
+client_nonce: Span = .empty,
+server_nonce: Span = .empty,
 
 /// Start an exchange and build the client-first message.
-pub fn init(options: Options) !Client {
+pub fn init(options: Options) Error!Client {
     var self: Client = .{
         .client_first = .empty,
         .channel_binding = .empty,
@@ -82,8 +88,10 @@ pub fn init(options: Options) !Client {
     });
     self.client_first.resize(built.message.len);
     self.gs2_header_len = @intCast(built.gs2_header.len);
-    self.client_nonce_len = @intCast(options.nonce.len);
-    self.client_nonce_offset = @intCast(built.message.len - options.nonce.len);
+    self.client_nonce = .{
+        .offset = @intCast(built.message.len - options.nonce.len),
+        .len = @intCast(options.nonce.len),
+    };
 
     const binding_data: []const u8 = switch (options.channel_binding) {
         .used => |binding| binding.data,
@@ -114,9 +122,9 @@ pub fn finalResponse(
     self: *Client,
     server_first: []const u8,
     password: []const u8,
-) ![]const u8 {
+) Error![]const u8 {
     try self.beginFinalResponse(server_first, password);
-    if (!self.step(self.pbkdf2.rounds)) return error.InvalidIterations;
+    assert(self.step(self.pbkdf2.rounds));
     return self.finishFinalResponse();
 }
 
@@ -129,19 +137,15 @@ pub fn beginFinalResponse(
     self: *Client,
     server_first: []const u8,
     password: []const u8,
-) !void {
+) Error!void {
     if (self.phase != .initial) return error.InvalidState;
-    if (server_first.len > max_message) return error.NoSpaceLeft;
     self.server_first.clear();
     try self.server_first.appendSlice(server_first);
 
     const parsed = try Message.parseServerFirst(self.server_first.constSlice());
-    if (parsed.iterations == 0 or parsed.iterations > max_iterations) {
-        return error.InvalidFormat;
-    }
+    if (parsed.iterations > max_iterations) return error.InvalidFormat;
 
-    const client_first = self.client_first.constSlice();
-    const client_nonce = client_first[self.client_nonce_offset..][0..self.client_nonce_len];
+    const client_nonce = self.client_nonce.slice(self.client_first.constSlice());
     if (!mem.startsWith(u8, parsed.nonce, client_nonce)) return error.InvalidFormat;
 
     const channel_binding = self.channel_binding.constSlice();
@@ -149,21 +153,12 @@ pub fn beginFinalResponse(
         ",p=".len + base64.encodedLen(kdf.hash_length);
     if (final_needed > max_message) return error.NoSpaceLeft;
 
-    const server_first_ptr = self.server_first.constSlice().ptr;
-    const nonce_offset = @intFromPtr(parsed.nonce.ptr) - @intFromPtr(server_first_ptr);
-    self.server_nonce_offset = @intCast(nonce_offset);
-    self.server_nonce_len = @intCast(parsed.nonce.len);
+    self.server_nonce = .from(self.server_first.constSlice(), parsed.nonce);
 
-    const salt_len = base64.decodedLen(parsed.salt_b64) catch return error.InvalidFormat;
-    if (salt_len == 0) return error.InvalidFormat;
-    if (salt_len > Message.max_salt) return error.NoSpaceLeft;
-    var salt: [Message.max_salt]u8 = undefined;
-    const decoded = base64.decode(salt[0..salt_len], parsed.salt_b64) catch
-        return error.InvalidFormat;
-    if (decoded.len != salt_len) return error.InvalidFormat;
+    var salt_buf: [Message.max_salt]u8 = undefined;
+    const salt = codec.decodeSalt(&salt_buf, parsed.salt_b64) catch unreachable;
 
-    self.pbkdf2 = Pbkdf2.init(password, salt[0..salt_len], parsed.iterations) catch
-        return error.InvalidFormat;
+    self.pbkdf2 = Pbkdf2.init(password, salt, parsed.iterations) catch unreachable;
     self.phase = .deriving;
 }
 
@@ -179,7 +174,7 @@ pub fn step(self: *Client, iterations: u32) bool {
 
 /// Build the client-final-message from the completed derivation and remember
 /// the expected ServerSignature for `verifyServerFinal`.
-pub fn finishFinalResponse(self: *Client) ![]const u8 {
+pub fn finishFinalResponse(self: *Client) Error![]const u8 {
     if (self.phase != .derived) return error.InvalidState;
     var salted_password = self.pbkdf2.result();
     defer crypto.secureZero(u8, &salted_password);
@@ -191,38 +186,30 @@ pub fn finishFinalResponse(self: *Client) ![]const u8 {
     const client_first = self.client_first.constSlice();
     const client_first_bare = client_first[self.gs2_header_len..];
     const server_first = self.server_first.constSlice();
-    const server_nonce = server_first[self.server_nonce_offset..][0..self.server_nonce_len];
+    const server_nonce = self.server_nonce.slice(server_first);
 
     self.client_final.clear();
-    var w: buffer.Slice(u8) = .init(self.client_final.unusedCapacitySlice());
-    try w.appendSlice("c=");
-    try w.appendSlice(self.channel_binding.constSlice());
-    try w.appendSlice(",r=");
-    try w.appendSlice(server_nonce);
-    const without_proof = w.constSlice();
+    const out = self.client_final.unusedCapacitySlice();
+    const without_proof = try Message.buildClientFinalWithoutProof(
+        out,
+        self.channel_binding.constSlice(),
+        server_nonce,
+    );
 
-    var auth_storage: [Message.max_auth_message]u8 = undefined;
-    var auth: buffer.Slice(u8) = .init(&auth_storage);
-    try auth.appendSlice(client_first_bare);
-    try auth.append(',');
-    try auth.appendSlice(server_first);
-    try auth.append(',');
-    try auth.appendSlice(without_proof);
+    const auth: kdf.AuthMessage = .{
+        .client_first_bare = client_first_bare,
+        .server_first = server_first,
+        .client_final_without_proof = without_proof,
+    };
 
-    var client_signature = kdf.clientSignature(&keys.stored_key, auth.constSlice());
+    var client_signature = kdf.clientSignatureParts(&keys.stored_key, auth);
     defer crypto.secureZero(u8, &client_signature);
     var proof = kdf.clientProof(&keys.client_key, &client_signature);
     defer crypto.secureZero(u8, &proof);
-    self.expected_server_signature = kdf.serverSignature(&keys.server_key, auth.constSlice());
+    self.expected_server_signature = kdf.serverSignatureParts(&keys.server_key, auth);
 
-    try w.appendSlice(",p=");
-    const encoded_len = base64.encodedLen(proof.len);
-    if (encoded_len > w.remainingCapacity()) return error.NoSpaceLeft;
-    const encoded = base64.encode(w.unusedCapacitySlice(), &proof);
-    w.resizeUnchecked(w.len + encoded.len);
-
-    const final_len = w.len;
-    self.client_final.resize(final_len);
+    const built = try Message.appendClientProof(out, without_proof.len, &proof);
+    self.client_final.resize(built.message.len);
     self.phase = .final_ready;
     return self.client_final.constSlice();
 }
@@ -231,40 +218,35 @@ pub fn finishFinalResponse(self: *Client) ![]const u8 {
 ///
 /// A server error (`e=`) returns `error.ServerError`; a malformed message or a
 /// signature that does not match returns `error.InvalidFormat`.
-pub fn verifyServerFinal(self: *const Client, server_final: []const u8) !void {
+pub fn verifyServerFinal(self: *const Client, server_final: []const u8) Error!void {
     if (self.phase != .final_ready) return error.InvalidState;
     const parsed = try Message.parseServerFinal(server_final);
     const verifier_b64 = switch (parsed) {
         .verifier => |value| value,
         .server_error => return error.ServerError,
     };
-    const len = base64.decodedLen(verifier_b64) catch return error.InvalidFormat;
-    if (len != kdf.hash_length) return error.InvalidFormat;
-    var received: Hash = undefined;
-    const decoded = base64.decode(&received, verifier_b64) catch
-        return error.InvalidFormat;
-    if (decoded.len != kdf.hash_length) return error.InvalidFormat;
+    const received = codec.decodeHash(verifier_b64) catch unreachable;
     if (!crypto.timing_safe.eql(Hash, received, self.expected_server_signature)) {
         return error.InvalidFormat;
     }
 }
 
-const rfc_client_first = "n,,n=user,r=rOprNGfwEbeRWgbNEkqO";
-const rfc_server_first = "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0," ++
-    "s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096";
-const rfc_client_final = "c=biws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0," ++
-    "p=dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ=";
-const rfc_server_final = "v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=";
+/// Wipe any in-flight PBKDF2 key state, expected signature, and buffered
+/// messages. Call this before dropping a client abandoned mid-derivation.
+pub fn clear(self: *Client) void {
+    crypto.secureZero(u8, mem.asBytes(self));
+}
 
 test "RFC 7677 client exchange" {
     var client: Client = try .init(.{
-        .username = "user",
-        .nonce = "rOprNGfwEbeRWgbNEkqO",
+        .username = test_vectors.username,
+        .nonce = test_vectors.client_nonce,
     });
-    try testing.expectEqualStrings(rfc_client_first, client.initialResponse());
-    const final = try client.finalResponse(rfc_server_first, "pencil");
-    try testing.expectEqualStrings(rfc_client_final, final);
-    try client.verifyServerFinal(rfc_server_final);
+    defer client.clear();
+    try testing.expectEqualStrings(test_vectors.client_first, client.initialResponse());
+    const final = try client.finalResponse(test_vectors.server_first, test_vectors.password);
+    try testing.expectEqualStrings(test_vectors.client_final, final);
+    try client.verifyServerFinal(test_vectors.server_final);
     try testing.expectError(
         error.InvalidFormat,
         client.verifyServerFinal("v=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="),
@@ -274,24 +256,28 @@ test "RFC 7677 client exchange" {
 
 test "incremental client exchange matches the RFC 7677 vector" {
     var client: Client = try .init(.{
-        .username = "user",
-        .nonce = "rOprNGfwEbeRWgbNEkqO",
+        .username = test_vectors.username,
+        .nonce = test_vectors.client_nonce,
     });
-    try client.beginFinalResponse(rfc_server_first, "pencil");
+    defer client.clear();
+    try client.beginFinalResponse(test_vectors.server_first, test_vectors.password);
     var done = false;
     while (!done) done = client.step(64);
-    try testing.expectEqualStrings(rfc_client_final, try client.finishFinalResponse());
-    try client.verifyServerFinal(rfc_server_final);
+    try testing.expectEqualStrings(test_vectors.client_final, try client.finishFinalResponse());
+    try client.verifyServerFinal(test_vectors.server_final);
 }
 
 test "client rejects a server nonce without the client nonce prefix" {
     var client: Client = try .init(.{
-        .username = "user",
-        .nonce = "rOprNGfwEbeRWgbNEkqO",
+        .username = test_vectors.username,
+        .nonce = test_vectors.client_nonce,
     });
     try testing.expectError(
         error.InvalidFormat,
-        client.finalResponse("r=wrong,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096", "pencil"),
+        client.finalResponse(
+            "r=wrong,s=" ++ test_vectors.salt_b64 ++ ",i=4096",
+            test_vectors.password,
+        ),
     );
 }
 

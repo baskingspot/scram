@@ -8,6 +8,7 @@
 
 const std = @import("std");
 const crypto = std.crypto;
+const assert = std.debug.assert;
 const mem = std.mem;
 const testing = std.testing;
 
@@ -15,15 +16,31 @@ const stdx = @import("stdx");
 const base64 = stdx.base64.standard;
 const buffer = stdx.buffer;
 
+const codec = @import("codec.zig");
 const kdf = @import("kdf.zig");
 const Hash = kdf.Hash;
 const Message = @import("message.zig");
+const Span = @import("Span.zig");
 const StoredSecret = @import("StoredSecret.zig");
+const test_vectors = @import("test_vectors.zig");
 
 /// The message capacity inherited from `message.max_message`.
 pub const max_message = Message.max_message;
 
 const Server = @This();
+
+/// Errors returned by the server exchange state machine.
+pub const Error = Message.Error || error{
+    InvalidConfiguration,
+    InvalidState,
+    ChannelBindingRequired,
+    ChannelBindingNotSupported,
+    ChannelBindingUnexpected,
+    ServerDoesSupportChannelBinding,
+    UnsupportedChannelBindingType,
+    ChannelBindingsDontMatch,
+    InvalidProof,
+};
 
 /// The SASL mechanism selected for this exchange.
 pub const Mechanism = enum {
@@ -66,7 +83,6 @@ const Phase = enum { initial, accepted, first_sent, verified, failed };
 secret: StoredSecret = undefined,
 mechanism: Mechanism = .plain,
 allow_empty_username: bool = false,
-has_binding: bool = false,
 binding_name: buffer.Array(u8, max_message) = .empty,
 binding_data: buffer.Array(u8, Message.max_channel_binding_data) = .empty,
 server_nonce: buffer.Array(u8, max_message) = .empty,
@@ -74,53 +90,47 @@ nonce: buffer.Array(u8, max_message) = .empty,
 client_first: buffer.Array(u8, max_message) = .empty,
 server_first: buffer.Array(u8, max_message) = .empty,
 client_binding: buffer.Array(u8, max_message) = .empty,
-server_final: buffer.Array(u8, max_message) = .empty,
-client_first_bare_offset: u16 = 0,
-client_first_bare_len: u16 = 0,
-client_nonce_offset: u16 = 0,
-client_nonce_len: u16 = 0,
-username_offset: u16 = 0,
-username_len: u16 = 0,
-authzid_offset: u16 = 0,
-authzid_len: u16 = 0,
+server_final: buffer.Array(u8, Message.server_final_length) = .empty,
+gs2_header_len: u16 = 0,
+client_nonce: Span = .empty,
+username_span: Span = .empty,
+authzid_span: Span = .empty,
 phase: Phase = .initial,
 
 /// Prepare a server exchange with a server nonce suffix and configuration.
-pub fn init(options: Options) !Server {
+pub fn init(options: Options) Error!Server {
     var self: Server = .{
         .mechanism = options.mechanism,
         .allow_empty_username = options.allow_empty_username,
     };
     if (!Message.isValidNonce(options.nonce)) return error.InvalidFormat;
-    if (options.nonce.len > max_message) return error.NoSpaceLeft;
     try self.server_nonce.appendSlice(options.nonce);
 
     if (options.channel_binding) |binding| {
         if (!Message.isValidChannelBindingName(binding.name)) return error.InvalidFormat;
         if (binding.data.len == 0) return error.InvalidFormat;
-        if (binding.name.len > max_message) return error.NoSpaceLeft;
-        if (binding.data.len > Message.max_channel_binding_data) {
-            return error.NoSpaceLeft;
-        }
         try self.binding_name.appendSlice(binding.name);
         try self.binding_data.appendSlice(binding.data);
-        self.has_binding = true;
     }
-    if (self.mechanism == .plus and !self.has_binding) {
+    if (self.mechanism == .plus and !self.hasBinding()) {
         return error.InvalidConfiguration;
     }
     return self;
 }
 
+fn hasBinding(self: *const Server) bool {
+    return self.binding_name.len != 0;
+}
+
 /// Parse `client_first`, validate the GS2 channel binding against the selected
 /// mechanism, and expose the identities for lookup.
-pub fn acceptClientFirst(self: *Server, client_first: []const u8) !void {
+pub fn acceptClientFirst(self: *Server, client_first: []const u8) Error!void {
     if (self.phase != .initial) return error.InvalidState;
-    if (client_first.len > max_message) return error.NoSpaceLeft;
     self.client_first.clear();
     try self.client_first.appendSlice(client_first);
 
-    const parsed = try Message.parseClientFirstWith(self.client_first.constSlice(), .{
+    const first = self.client_first.constSlice();
+    const parsed = try Message.parseClientFirstWith(first, .{
         .allow_empty_username = self.allow_empty_username,
     });
     const cbind_data: []const u8 = switch (parsed.flag) {
@@ -130,11 +140,11 @@ pub fn acceptClientFirst(self: *Server, client_first: []const u8) !void {
         },
         .not_offered => blk: {
             if (self.mechanism == .plus) return error.ChannelBindingRequired;
-            if (self.has_binding) return error.ServerDoesSupportChannelBinding;
+            if (self.hasBinding()) return error.ServerDoesSupportChannelBinding;
             break :blk &.{};
         },
         .used => |name| blk: {
-            if (!self.has_binding) return error.ChannelBindingNotSupported;
+            if (!self.hasBinding()) return error.ChannelBindingNotSupported;
             if (self.mechanism != .plus) return error.ChannelBindingUnexpected;
             if (!mem.eql(u8, self.binding_name.constSlice(), name)) {
                 return error.UnsupportedChannelBindingType;
@@ -151,51 +161,40 @@ pub fn acceptClientFirst(self: *Server, client_first: []const u8) !void {
     );
     self.client_binding.resize(cbind.len);
 
-    const first_base = self.client_first.constSlice().ptr;
-    self.client_first_bare_offset = @intCast(
-        @intFromPtr(parsed.bare.ptr) - @intFromPtr(first_base),
-    );
-    self.client_first_bare_len = @intCast(parsed.bare.len);
-    self.client_nonce_offset = @intCast(@intFromPtr(parsed.nonce.ptr) - @intFromPtr(first_base));
-    self.client_nonce_len = @intCast(parsed.nonce.len);
-    self.username_offset = @intCast(@intFromPtr(parsed.username.ptr) - @intFromPtr(first_base));
-    self.username_len = @intCast(parsed.username.len);
-    if (parsed.authzid) |authzid_value| {
-        self.authzid_offset = @intCast(
-            @intFromPtr(authzid_value.ptr) - @intFromPtr(first_base),
-        );
-        self.authzid_len = @intCast(authzid_value.len);
-    } else {
-        self.authzid_len = 0;
-    }
+    self.gs2_header_len = @intCast(parsed.gs2_header.len);
+    self.client_nonce = .from(first, parsed.nonce);
+    self.username_span = .from(first, parsed.username);
+    self.authzid_span = if (parsed.authzid) |authzid_value|
+        .from(first, authzid_value)
+    else
+        .empty;
     self.phase = .accepted;
 }
 
 /// The escaped authentication identity from the client-first message, valid
 /// after `acceptClientFirst`. Decode it with `message.unescapeName`.
 pub fn username(self: *const Server) []const u8 {
-    const first = self.client_first.constSlice();
-    return first[self.username_offset..][0..self.username_len];
+    assert(self.phase != .initial);
+    return self.username_span.slice(self.client_first.constSlice());
 }
 
 /// The escaped authorization identity from the client-first message, or null
 /// when omitted. Valid after `acceptClientFirst`. Decode it with
 /// `message.unescapeName`; the caller must authorize it.
 pub fn authzid(self: *const Server) ?[]const u8 {
-    if (self.authzid_len == 0) return null;
-    const first = self.client_first.constSlice();
-    return first[self.authzid_offset..][0..self.authzid_len];
+    assert(self.phase != .initial);
+    if (self.authzid_span.isEmpty()) return null;
+    return self.authzid_span.slice(self.client_first.constSlice());
 }
 
 /// Build the server-first-message from the accepted client-first message and
 /// `secret`. Valid after `acceptClientFirst`.
-pub fn serverFirst(self: *Server, secret: StoredSecret) ![]const u8 {
+pub fn serverFirst(self: *Server, secret: StoredSecret) Error![]const u8 {
     if (self.phase != .accepted) return error.InvalidState;
     if (secret.iterations == 0 or secret.salt.len == 0) return error.InvalidFormat;
     if (secret.salt.len > Message.max_salt) return error.InvalidFormat;
 
-    const first = self.client_first.constSlice();
-    const client_nonce = first[self.client_nonce_offset..][0..self.client_nonce_len];
+    const client_nonce = self.client_nonce.slice(self.client_first.constSlice());
     if (client_nonce.len + self.server_nonce.len > max_message) return error.NoSpaceLeft;
     self.nonce.clear();
     try self.nonce.appendSlice(client_nonce);
@@ -221,7 +220,7 @@ pub fn serverFirst(self: *Server, secret: StoredSecret) ![]const u8 {
 ///
 /// A wrong channel-binding value, nonce, or proof returns a specific error.
 /// Any failure ends the exchange; a later call returns `error.InvalidState`.
-pub fn verifyClientFinal(self: *Server, client_final: []const u8) !Verified {
+pub fn verifyClientFinal(self: *Server, client_final: []const u8) Error!Verified {
     if (self.phase != .first_sent) return error.InvalidState;
     errdefer self.phase = .failed;
     if (client_final.len > max_message) return error.NoSpaceLeft;
@@ -231,34 +230,25 @@ pub fn verifyClientFinal(self: *Server, client_final: []const u8) !Verified {
     }
     if (!mem.eql(u8, parsed.nonce, self.nonce.constSlice())) return error.InvalidFormat;
 
-    const proof_len = base64.decodedLen(parsed.proof_b64) catch return error.InvalidProof;
-    if (proof_len != kdf.hash_length) return error.InvalidProof;
-    var proof: Hash = undefined;
-    const decoded = base64.decode(&proof, parsed.proof_b64) catch return error.InvalidProof;
-    if (decoded.len != kdf.hash_length) return error.InvalidProof;
+    const proof = codec.decodeHash(parsed.proof_b64) catch unreachable;
 
-    const first = self.client_first.constSlice();
-    const client_first_bare =
-        first[self.client_first_bare_offset..][0..self.client_first_bare_len];
-    const server_first = self.server_first.constSlice();
-    var auth_storage: [Message.max_auth_message]u8 = undefined;
-    var auth: buffer.Slice(u8) = .init(&auth_storage);
-    try auth.appendSlice(client_first_bare);
-    try auth.append(',');
-    try auth.appendSlice(server_first);
-    try auth.append(',');
-    try auth.appendSlice(parsed.without_proof);
+    const auth: kdf.AuthMessage = .{
+        .client_first_bare = self.client_first.constSlice()[self.gs2_header_len..],
+        .server_first = self.server_first.constSlice(),
+        .client_final_without_proof = parsed.without_proof,
+    };
 
-    var client_signature = kdf.clientSignature(&self.secret.stored_key, auth.constSlice());
+    var client_signature = kdf.clientSignatureParts(&self.secret.stored_key, auth);
     defer crypto.secureZero(u8, &client_signature);
     var recovered_key = kdf.recoverClientKey(&proof, &client_signature);
+    defer crypto.secureZero(u8, &recovered_key);
     var stored_key = kdf.storedKey(&recovered_key);
     defer crypto.secureZero(u8, &stored_key);
     if (!crypto.timing_safe.eql(Hash, stored_key, self.secret.stored_key)) {
         return error.InvalidProof;
     }
 
-    var server_signature = kdf.serverSignature(&self.secret.server_key, auth.constSlice());
+    var server_signature = kdf.serverSignatureParts(&self.secret.server_key, auth);
     defer crypto.secureZero(u8, &server_signature);
     self.server_final.clear();
     const built = try Message.buildServerFinal(
@@ -268,12 +258,15 @@ pub fn verifyClientFinal(self: *Server, client_final: []const u8) !Verified {
     self.server_final.resize(built.len);
     self.phase = .verified;
 
-    const result: Verified = .{
+    return .{
         .client_key = recovered_key,
         .server_final = self.server_final.constSlice(),
     };
-    crypto.secureZero(u8, &recovered_key);
-    return result;
+}
+
+/// Wipe the stored secret, binding data, and buffered messages.
+pub fn clear(self: *Server) void {
+    crypto.secureZero(u8, mem.asBytes(self));
 }
 
 /// The RFC 5802 `server-error-value` for an error this exchange can return.
@@ -290,37 +283,19 @@ pub fn errorValue(err: anyerror) []const u8 {
     };
 }
 
-const rfc_client_first = "n,,n=user,r=rOprNGfwEbeRWgbNEkqO";
-const rfc_server_first = "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0," ++
-    "s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096";
-const rfc_client_final = "c=biws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0," ++
-    "p=dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ=";
-const rfc_server_final = "v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=";
-
-fn rfcSecret() !StoredSecret {
-    const salt = [_]u8{
-        0x5b, 0x6d, 0x99, 0x68, 0x9d, 0x12, 0x35, 0x8e,
-        0xec, 0xa0, 0x4b, 0x14, 0x12, 0x36, 0xfa, 0x81,
-    };
-    return StoredSecret.fromPassword("pencil", &salt, 4096);
-}
-
 test "RFC 7677 server exchange" {
     var server: Server = try .init(.{
-        .nonce = "%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0",
+        .nonce = test_vectors.server_nonce,
     });
-    try server.acceptClientFirst(rfc_client_first);
-    try testing.expectEqualStrings(rfc_server_first, try server.serverFirst(try rfcSecret()));
-    const verified = try server.verifyClientFinal(rfc_client_final);
-    try testing.expectEqualStrings(rfc_server_final, verified.server_final);
-
-    const expected_client_key = [_]u8{
-        0xa6, 0x0f, 0xc9, 0x23, 0xd6, 0x7e, 0x86, 0x44,
-        0xa9, 0x2d, 0x16, 0xb9, 0x6e, 0xda, 0x5e, 0xf4,
-        0x65, 0x6b, 0x0c, 0x72, 0x5c, 0x48, 0x43, 0x74,
-        0xbe, 0x25, 0x53, 0x55, 0x76, 0x99, 0x6e, 0x8b,
-    };
-    try testing.expectEqualSlices(u8, &expected_client_key, &verified.client_key);
+    defer server.clear();
+    try server.acceptClientFirst(test_vectors.client_first);
+    try testing.expectEqualStrings(
+        test_vectors.server_first,
+        try server.serverFirst(try test_vectors.storedSecret()),
+    );
+    const verified = try server.verifyClientFinal(test_vectors.client_final);
+    try testing.expectEqualStrings(test_vectors.server_final, verified.server_final);
+    try testing.expectEqualSlices(u8, &test_vectors.client_key, &verified.client_key);
 }
 
 test "server rejects a channel-binding downgrade and bad binding data" {
@@ -377,30 +352,30 @@ test "server rejects a channel-binding downgrade and bad binding data" {
 }
 
 test "server rejects a forged proof and ends the exchange" {
-    const secret = try rfcSecret();
+    const secret = try test_vectors.storedSecret();
     var server: Server = try .init(.{
-        .nonce = "%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0",
+        .nonce = test_vectors.server_nonce,
     });
-    try server.acceptClientFirst(rfc_client_first);
+    try server.acceptClientFirst(test_vectors.client_first);
     _ = try server.serverFirst(secret);
-    const forged = "c=biws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0," ++
-        "p=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    const forged = test_vectors.client_final_without_proof ++
+        ",p=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
     try testing.expectError(error.InvalidProof, server.verifyClientFinal(forged));
     try testing.expectError(
         error.InvalidState,
-        server.verifyClientFinal(rfc_client_final),
+        server.verifyClientFinal(test_vectors.client_final),
     );
 }
 
 test "server rejects a wrong nonce and reports the RFC error values" {
-    const secret = try rfcSecret();
+    const secret = try test_vectors.storedSecret();
     var server: Server = try .init(.{
-        .nonce = "%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0",
+        .nonce = test_vectors.server_nonce,
     });
-    try server.acceptClientFirst(rfc_client_first);
+    try server.acceptClientFirst(test_vectors.client_first);
     _ = try server.serverFirst(secret);
-    const wrong_nonce = "c=biws,r=rOprNGfwEbeRWgbNEkqOwrong," ++
-        "p=dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ=";
+    const wrong_nonce = "c=biws,r=" ++ test_vectors.client_nonce ++
+        "wrong,p=" ++ test_vectors.proof_b64;
     const err = server.verifyClientFinal(wrong_nonce);
     try testing.expectError(error.InvalidFormat, err);
     try testing.expectEqualStrings("other-error", Server.errorValue(error.InvalidFormat));

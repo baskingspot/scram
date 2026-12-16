@@ -71,10 +71,24 @@ pub fn mac2(self: *const HmacSha256, a: []const u8, b: []const u8, out: *Mac) vo
     self.finish(&inner, out);
 }
 
+/// Compute HMAC-SHA256 over the concatenation of `parts`.
+pub fn macSlices(self: *const HmacSha256, parts: []const []const u8, out: *Mac) void {
+    var inner = self.inner;
+    for (parts) |part| inner.update(part);
+    self.finish(&inner, out);
+}
+
 /// One-shot HMAC-SHA256.
 pub fn create(out: *Mac, msg: []const u8, key: []const u8) void {
     var hmac: HmacSha256 = .init(key);
     hmac.mac(msg, out);
+    hmac.clear();
+}
+
+/// One-shot HMAC-SHA256 over the concatenation of `parts`.
+pub fn createSlices(out: *Mac, parts: []const []const u8, key: []const u8) void {
+    var hmac: HmacSha256 = .init(key);
+    hmac.macSlices(parts, out);
     hmac.clear();
 }
 
@@ -125,5 +139,15 @@ test "mac2 splits its message without changing the result" {
     defer hmac.clear();
     var got: Mac = undefined;
     hmac.mac2(a, b, &got);
+    try testing.expectEqualSlices(u8, &expected, &got);
+}
+
+test "createSlices matches one-shot HMAC over the joined message" {
+    const key = "pencil";
+    const parts = [_][]const u8{ "n=user,r=c", ",", "r=cs,s=c2FsdA==,i=4096", ",", "c=biws,r=cs" };
+    var expected: Mac = undefined;
+    StdHmacSha256.create(&expected, "n=user,r=c,r=cs,s=c2FsdA==,i=4096,c=biws,r=cs", key);
+    var got: Mac = undefined;
+    HmacSha256.createSlices(&got, &parts, key);
     try testing.expectEqualSlices(u8, &expected, &got);
 }

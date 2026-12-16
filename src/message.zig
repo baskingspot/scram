@@ -10,10 +10,11 @@ const testing = std.testing;
 const stdx = @import("stdx");
 const base64 = stdx.base64.standard;
 const buffer = stdx.buffer;
-const fmt = stdx.fmt;
-const utf8 = stdx.utf8;
 
+const codec = @import("codec.zig");
 const kdf = @import("kdf.zig");
+const simd = @import("simd.zig");
+const test_vectors = @import("test_vectors.zig");
 
 /// The largest client-first, server-first, client-final, or server-final
 /// message this library stores in its state machines.
@@ -21,6 +22,9 @@ pub const max_message: usize = 512;
 
 /// The largest AuthMessage, including the two separator commas.
 pub const max_auth_message: usize = max_message * 3 + 2;
+
+/// The exact byte length of a server-final verifier message (`v=<base64(32)>`).
+pub const server_final_length: usize = "v=".len + base64.encodedLen(kdf.hash_length);
 
 /// The largest decoded salt accepted from the wire.
 pub const max_salt: usize = 128;
@@ -185,50 +189,23 @@ pub fn parseClientFirstWith(
     input: []const u8,
     options: ParseClientFirstOptions,
 ) Error!ClientFirst {
-    const first_comma = mem.findScalar(u8, input, ',') orelse return error.InvalidFormat;
-    const flag_part = input[0..first_comma];
     const check = options.validation == .strict;
-    const flag: Gs2Flag = blk: {
-        if (mem.eql(u8, flag_part, "n")) break :blk .none;
-        if (mem.eql(u8, flag_part, "y")) break :blk .not_offered;
-        if (mem.cutPrefix(u8, flag_part, "p=")) |name| {
-            if (check and !isCbName(name)) return error.InvalidFormat;
-            break :blk .{ .used = name };
-        }
-        return error.InvalidFormat;
-    };
+    const header = try parseGs2Header(input, check);
 
-    const after_flag = input[first_comma + 1 ..];
-    const second_comma = mem.findScalar(u8, after_flag, ',') orelse return error.InvalidFormat;
-    const authzid_part = after_flag[0..second_comma];
-    const authzid: ?[]const u8 = if (authzid_part.len == 0)
-        null
-    else blk: {
-        const value = mem.cutPrefix(u8, authzid_part, "a=") orelse return error.InvalidFormat;
-        if (check and !isSaslName(value, false)) return error.InvalidFormat;
-        break :blk value;
-    };
-
-    const gs2_header_end = first_comma + 1 + second_comma + 1;
-    const bare = input[gs2_header_end..];
+    const bare = input[header.header.len..];
     if (bare.len == 0) return error.InvalidFormat;
     if (check and mem.startsWith(u8, bare, "m=")) return error.ExtensionsNotSupported;
 
     const n_end = mem.findScalarPos(u8, bare, 0, ',') orelse return error.InvalidFormat;
     const username = mem.cutPrefix(u8, bare[0..n_end], "n=") orelse return error.InvalidFormat;
-    if (check) {
-        if (!validUtf8(username)) return error.InvalidUsernameEncoding;
-        if (!isSaslNameSyntax(username, options.allow_empty_username)) {
-            return error.InvalidFormat;
-        }
-    }
+    if (check) try simd.validateSaslName(username, options.allow_empty_username);
 
     const r_start = n_end + 1;
     if (r_start >= bare.len) return error.InvalidFormat;
     const r_end_opt = mem.findScalarPos(u8, bare, r_start, ',');
     const r_end = r_end_opt orelse bare.len;
     const nonce = mem.cutPrefix(u8, bare[r_start..r_end], "r=") orelse return error.InvalidFormat;
-    if (check and !isPrintableNonEmpty(nonce)) return error.InvalidFormat;
+    if (check and !simd.isPrintableNonEmpty(nonce)) return error.InvalidFormat;
 
     if (r_end_opt) |end| {
         if (check) {
@@ -238,9 +215,9 @@ pub fn parseClientFirstWith(
     }
 
     return .{
-        .gs2_header = input[0..gs2_header_end],
-        .flag = flag,
-        .authzid = authzid,
+        .gs2_header = header.header,
+        .flag = header.flag,
+        .authzid = header.authzid,
         .username = username,
         .nonce = nonce,
         .bare = bare,
@@ -258,7 +235,7 @@ pub fn buildClientFirst(out: []u8, options: ClientFirstOptions) Error!BuiltClien
         .none => try w.append('n'),
         .not_offered => try w.append('y'),
         .used => |binding| {
-            if (!isCbName(binding.name)) return error.InvalidFormat;
+            if (!simd.isCbName(binding.name)) return error.InvalidFormat;
             if (binding.data.len == 0) return error.InvalidFormat;
             if (binding.data.len > max_channel_binding_data) return error.NoSpaceLeft;
             try w.appendSlice("p=");
@@ -277,7 +254,7 @@ pub fn buildClientFirst(out: []u8, options: ClientFirstOptions) Error!BuiltClien
     try w.appendSlice("n=");
     try appendEscaped(&w, options.username);
     try w.appendSlice(",r=");
-    if (!isPrintableNonEmpty(options.nonce)) return error.InvalidFormat;
+    if (!simd.isPrintableNonEmpty(options.nonce)) return error.InvalidFormat;
     try w.appendSlice(options.nonce);
 
     return .{
@@ -301,7 +278,7 @@ pub fn parseServerFirstWith(input: []const u8, options: ParseOptions) Error!Serv
     if (check and mem.startsWith(u8, input, "m=")) return error.ExtensionsNotSupported;
     const r_end = mem.findScalarPos(u8, input, 0, ',') orelse return error.InvalidFormat;
     const nonce = mem.cutPrefix(u8, input[0..r_end], "r=") orelse return error.InvalidFormat;
-    if (check and !isPrintableNonEmpty(nonce)) return error.InvalidFormat;
+    if (check and !simd.isPrintableNonEmpty(nonce)) return error.InvalidFormat;
 
     const s_start = r_end + 1;
     if (s_start >= input.len) return error.InvalidFormat;
@@ -310,8 +287,8 @@ pub fn parseServerFirstWith(input: []const u8, options: ParseOptions) Error!Serv
     const salt_b64 = mem.cutPrefix(u8, input[s_start..s_end], "s=") orelse
         return error.InvalidFormat;
     if (check) {
-        const salt_len = try validateBase64(max_salt, salt_b64);
-        if (salt_len == 0) return error.InvalidFormat;
+        var scratch: [max_salt]u8 = undefined;
+        _ = try codec.decodeSalt(&scratch, salt_b64);
     }
 
     const i_start = s_end + 1;
@@ -320,7 +297,7 @@ pub fn parseServerFirstWith(input: []const u8, options: ParseOptions) Error!Serv
     const i_end = i_end_opt orelse input.len;
     const iterations_str = mem.cutPrefix(u8, input[i_start..i_end], "i=") orelse
         return error.InvalidFormat;
-    const iterations = try parseIterations(iterations_str);
+    const iterations = try codec.parseIterations(iterations_str);
 
     if (i_end_opt) |end| {
         if (check) {
@@ -348,9 +325,9 @@ pub const ServerFirstOptions = struct {
 
 /// Build a server-first-message into `out`.
 pub fn buildServerFirst(out: []u8, options: ServerFirstOptions) Error![]const u8 {
-    if (!isPrintableNonEmpty(options.nonce)) return error.InvalidFormat;
-    const salt_len = try validateBase64(max_salt, options.salt_b64);
-    if (salt_len == 0) return error.InvalidFormat;
+    if (!simd.isPrintableNonEmpty(options.nonce)) return error.InvalidFormat;
+    var scratch: [max_salt]u8 = undefined;
+    _ = try codec.decodeSalt(&scratch, options.salt_b64);
     if (options.iterations == 0) return error.InvalidFormat;
 
     var w: buffer.Slice(u8) = .init(out);
@@ -359,10 +336,7 @@ pub fn buildServerFirst(out: []u8, options: ServerFirstOptions) Error![]const u8
     try w.appendSlice(",s=");
     try w.appendSlice(options.salt_b64);
     try w.appendSlice(",i=");
-    var iter_buf: [12]u8 = undefined;
-    const iter_str = mem.print(&iter_buf, "{d}", .{options.iterations}) catch
-        unreachable;
-    try w.appendSlice(iter_str);
+    try codec.appendIterations(&w, options.iterations);
     return w.constSlice();
 }
 
@@ -382,7 +356,7 @@ pub fn parseClientFinalWith(input: []const u8, options: ParseOptions) Error!Clie
     if (p_start >= input.len) return error.InvalidFormat;
     const proof_b64 = mem.cutPrefix(u8, input[p_start..], "p=") orelse
         return error.InvalidFormat;
-    if (check) try validateBase64Exact(kdf.hash_length, proof_b64);
+    if (check) _ = try codec.decodeHash(proof_b64);
     const without_proof = input[0..p_comma];
 
     const c_end = mem.findScalarPos(u8, without_proof, 0, ',') orelse
@@ -400,7 +374,7 @@ pub fn parseClientFinalWith(input: []const u8, options: ParseOptions) Error!Clie
     const r_end = r_end_opt orelse without_proof.len;
     const nonce = mem.cutPrefix(u8, without_proof[r_start..r_end], "r=") orelse
         return error.InvalidFormat;
-    if (check and !isPrintableNonEmpty(nonce)) return error.InvalidFormat;
+    if (check and !simd.isPrintableNonEmpty(nonce)) return error.InvalidFormat;
 
     if (r_end_opt) |end| {
         if (check) {
@@ -417,6 +391,46 @@ pub fn parseClientFinalWith(input: []const u8, options: ParseOptions) Error!Clie
     };
 }
 
+/// Build the client-final-message-without-proof (`c=<cb>,r=<nonce>`) into `out`.
+///
+/// Use with `appendClientProof` when the caller needs `without_proof` to compute
+/// `AuthMessage` and `ClientProof` before finishing the message.
+pub fn buildClientFinalWithoutProof(
+    out: []u8,
+    channel_binding_b64: []const u8,
+    nonce: []const u8,
+) Error![]const u8 {
+    if (!simd.isPrintableNonEmpty(nonce)) return error.InvalidFormat;
+    const cbind_len = try validateBase64(max_message, channel_binding_b64);
+    if (cbind_len < 3) return error.InvalidFormat;
+
+    var w: buffer.Slice(u8) = .init(out);
+    try w.appendSlice("c=");
+    try w.appendSlice(channel_binding_b64);
+    try w.appendSlice(",r=");
+    try w.appendSlice(nonce);
+    return w.constSlice();
+}
+
+/// Append `,p=<base64(proof)>` after `without_proof_len` bytes already written
+/// to `out`.
+pub fn appendClientProof(
+    out: []u8,
+    without_proof_len: usize,
+    proof: []const u8,
+) Error!BuiltClientFinal {
+    if (proof.len != kdf.hash_length) return error.InvalidFormat;
+    if (without_proof_len > out.len) return error.NoSpaceLeft;
+    var w: buffer.Slice(u8) = .init(out);
+    w.resizeUnchecked(without_proof_len);
+    try w.appendSlice(",p=");
+    try codec.appendBase64(&w, proof);
+    return .{
+        .message = w.constSlice(),
+        .without_proof = out[0..without_proof_len],
+    };
+}
+
 /// Build a client-final-message into `out`.
 ///
 /// `proof` is the raw 32-byte ClientProof.
@@ -427,26 +441,25 @@ pub fn buildClientFinal(
     proof: []const u8,
 ) Error!BuiltClientFinal {
     if (proof.len != kdf.hash_length) return error.InvalidFormat;
-    if (!isPrintableNonEmpty(nonce)) return error.InvalidFormat;
-    const cbind_len = try validateBase64(max_message, channel_binding_b64);
-    if (cbind_len < 3) return error.InvalidFormat;
+    const without_proof = try buildClientFinalWithoutProof(out, channel_binding_b64, nonce);
+    return appendClientProof(out, without_proof.len, proof);
+}
 
+/// Build the RFC 5802 AuthMessage (`client_first_bare,server_first,client_final_without_proof`)
+/// into `out`.
+pub fn buildAuthMessage(
+    out: []u8,
+    client_first_bare: []const u8,
+    server_first: []const u8,
+    client_final_without_proof: []const u8,
+) Error![]const u8 {
     var w: buffer.Slice(u8) = .init(out);
-    try w.appendSlice("c=");
-    try w.appendSlice(channel_binding_b64);
-    try w.appendSlice(",r=");
-    try w.appendSlice(nonce);
-    const without_proof_len = w.len;
-    try w.appendSlice(",p=");
-    const encoded_len = base64.encodedLen(proof.len);
-    if (encoded_len > w.remainingCapacity()) return error.NoSpaceLeft;
-    const encoded = base64.encode(w.unusedCapacitySlice(), proof);
-    w.resizeUnchecked(w.len + encoded.len);
-
-    return .{
-        .message = w.constSlice(),
-        .without_proof = out[0..without_proof_len],
-    };
+    try w.appendSlice(client_first_bare);
+    try w.append(',');
+    try w.appendSlice(server_first);
+    try w.append(',');
+    try w.appendSlice(client_final_without_proof);
+    return w.constSlice();
 }
 
 /// Parse a server-final-message.
@@ -465,10 +478,10 @@ pub fn parseServerFinalWith(input: []const u8, options: ParseOptions) Error!Serv
     const first = if (first_end) |end| input[0..end] else input;
     var result: ServerFinal = undefined;
     if (mem.cutPrefix(u8, first, "v=")) |verifier_b64| {
-        if (check) try validateBase64Exact(kdf.hash_length, verifier_b64);
+        if (check) _ = try codec.decodeHash(verifier_b64);
         result = .{ .verifier = verifier_b64 };
     } else if (mem.cutPrefix(u8, first, "e=")) |value| {
-        if (check and !isValue(value)) return error.InvalidFormat;
+        if (check and !simd.isValue(value)) return error.InvalidFormat;
         result = .{ .server_error = value };
     } else {
         return error.InvalidFormat;
@@ -488,16 +501,13 @@ pub fn buildServerFinal(out: []u8, verifier: []const u8) Error![]const u8 {
     if (verifier.len != kdf.hash_length) return error.InvalidFormat;
     var w: buffer.Slice(u8) = .init(out);
     try w.appendSlice("v=");
-    const encoded_len = base64.encodedLen(verifier.len);
-    if (encoded_len > w.remainingCapacity()) return error.NoSpaceLeft;
-    const encoded = base64.encode(w.unusedCapacitySlice(), verifier);
-    w.resizeUnchecked(w.len + encoded.len);
+    try codec.appendBase64(&w, verifier);
     return w.constSlice();
 }
 
 /// Build a server-final-message with `e=<server_error>`.
 pub fn buildServerError(out: []u8, server_error: []const u8) Error![]const u8 {
-    if (!isValue(server_error)) return error.InvalidFormat;
+    if (!simd.isValue(server_error)) return error.InvalidFormat;
     var w: buffer.Slice(u8) = .init(out);
     try w.appendSlice("e=");
     try w.appendSlice(server_error);
@@ -515,9 +525,16 @@ pub fn escapeName(out: []u8, name: []const u8) Error![]const u8 {
 /// Decode a SASL name from `n=` or `a=`. Any `=` not followed by `2C` or `3D`
 /// is rejected.
 pub fn unescapeName(out: []u8, encoded: []const u8) Error![]const u8 {
-    if (!isSaslName(encoded, true)) return error.InvalidFormat;
+    const prefix = simd.scanPlainAscii(encoded);
+    if (prefix == encoded.len) {
+        if (encoded.len > out.len) return error.NoSpaceLeft;
+        @memcpy(out[0..encoded.len], encoded);
+        return out[0..encoded.len];
+    }
+    simd.validateSaslNameTail(encoded[prefix..]) catch return error.InvalidFormat;
     var w: buffer.Slice(u8) = .init(out);
-    var i: usize = 0;
+    try w.appendSlice(encoded[0..prefix]);
+    var i: usize = prefix;
     while (i < encoded.len) {
         if (encoded[i] == '=') {
             const value: u8 = if (encoded[i + 2] == 'C') ',' else '=';
@@ -540,20 +557,10 @@ pub fn channelBindingValue(
 ) Error![]const u8 {
     if (gs2_header.len > max_message) return error.NoSpaceLeft;
     if (cbind_data.len > max_channel_binding_data) return error.NoSpaceLeft;
-    const flag_end = mem.findScalar(u8, gs2_header, ',') orelse return error.InvalidFormat;
-    const flag = gs2_header[0..flag_end];
-    const uses_binding = blk: {
-        if (mem.eql(u8, flag, "n") or mem.eql(u8, flag, "y")) break :blk false;
-        if (mem.cutPrefix(u8, flag, "p=")) |name| {
-            if (!isCbName(name)) return error.InvalidFormat;
-            break :blk true;
-        }
-        return error.InvalidFormat;
-    };
-    if (uses_binding != (cbind_data.len != 0)) return error.InvalidFormat;
-    if (mem.findScalarPos(u8, gs2_header, flag_end + 1, ',') == null) {
-        return error.InvalidFormat;
-    }
+    const parsed = try parseGs2Header(gs2_header, true);
+    if (parsed.header.len != gs2_header.len) return error.InvalidFormat;
+    if ((parsed.flag == .used) != (cbind_data.len != 0)) return error.InvalidFormat;
+
     var input: [max_message + max_channel_binding_data]u8 = undefined;
     const total = gs2_header.len + cbind_data.len;
     @memcpy(input[0..gs2_header.len], gs2_header);
@@ -565,24 +572,60 @@ pub fn channelBindingValue(
 
 /// True when `name` is a valid GS2 channel-binding type name.
 pub fn isValidChannelBindingName(name: []const u8) bool {
-    return isCbName(name);
+    return simd.isCbName(name);
 }
 
 /// True when `value` is a non-empty printable ASCII nonce without a comma.
 pub fn isValidNonce(value: []const u8) bool {
-    return isPrintableNonEmpty(value);
+    return simd.isPrintableNonEmpty(value);
 }
 
-fn parseIterations(value: []const u8) Error!u32 {
-    const iterations = fmt.atoiWith(u32, value, .{ .leading_zeros = .reject }) catch
+const ParsedGs2Header = struct {
+    header: []const u8,
+    flag: Gs2Flag,
+    authzid: ?[]const u8,
+};
+
+fn parseGs2Header(input: []const u8, check: bool) Error!ParsedGs2Header {
+    const first_comma = mem.findScalar(u8, input, ',') orelse return error.InvalidFormat;
+    const flag_part = input[0..first_comma];
+    const flag: Gs2Flag = blk: {
+        if (mem.eql(u8, flag_part, "n")) break :blk .none;
+        if (mem.eql(u8, flag_part, "y")) break :blk .not_offered;
+        if (mem.cutPrefix(u8, flag_part, "p=")) |name| {
+            if (check and !simd.isCbName(name)) return error.InvalidFormat;
+            break :blk .{ .used = name };
+        }
         return error.InvalidFormat;
-    if (iterations == 0) return error.InvalidFormat;
-    return iterations;
+    };
+
+    const after_flag = input[first_comma + 1 ..];
+    const second_comma = mem.findScalar(u8, after_flag, ',') orelse return error.InvalidFormat;
+    const authzid_part = after_flag[0..second_comma];
+    const authzid: ?[]const u8 = if (authzid_part.len == 0)
+        null
+    else blk: {
+        const value = mem.cutPrefix(u8, authzid_part, "a=") orelse return error.InvalidFormat;
+        if (check) simd.validateSaslName(value, false) catch return error.InvalidFormat;
+        break :blk value;
+    };
+
+    return .{
+        .header = input[0 .. first_comma + 1 + second_comma + 1],
+        .flag = flag,
+        .authzid = authzid,
+    };
 }
 
 fn appendEscaped(w: *buffer.Slice(u8), name: []const u8) Error!void {
-    if (!validUtf8(name)) return error.InvalidFormat;
-    for (name) |c| {
+    const prefix = simd.scanPlainAscii(name);
+    if (prefix == name.len) {
+        try w.appendSlice(name);
+        return;
+    }
+    if (!simd.validUtf8(name[prefix..])) return error.InvalidFormat;
+    try w.appendSlice(name[0..prefix]);
+    for (name[prefix..]) |c| {
         if (c == 0) return error.InvalidFormat;
         if (c == '=') {
             try w.appendSlice("=3D");
@@ -595,91 +638,7 @@ fn appendEscaped(w: *buffer.Slice(u8), name: []const u8) Error!void {
 }
 
 fn isAlpha(c: u8) bool {
-    return (c >= 'A' and c <= 'Z') or (c >= 'a' and c <= 'z');
-}
-
-fn isPrintableNonEmpty(value: []const u8) bool {
-    if (value.len == 0) return false;
-    for (value) |c| {
-        if (!((c >= 0x21 and c <= 0x2b) or (c >= 0x2d and c <= 0x7e))) return false;
-    }
-    return true;
-}
-
-fn isCbName(name: []const u8) bool {
-    if (name.len == 0) return false;
-    for (name) |c| {
-        if (!(isAlpha(c) or (c >= '0' and c <= '9') or c == '.' or c == '-')) {
-            return false;
-        }
-    }
-    return true;
-}
-
-fn validUtf8(value: []const u8) bool {
-    // Most SASL names and extension values are ASCII. Skip 32 bytes at a time
-    // on the vector unit and enter the UTF-8 DFA only when a high bit appears.
-    const Vec = @Vector(32, u8);
-    var i: usize = 0;
-    while (i + 32 <= value.len) : (i += 32) {
-        const chunk: Vec = value[i..][0..32].*;
-        if ((@reduce(.Or, chunk) & 0x80) != 0) return utf8.validate(value);
-    }
-    while (i < value.len) : (i += 1) {
-        if (value[i] & 0x80 != 0) return utf8.validate(value);
-    }
-    return true;
-}
-
-fn isSaslName(value: []const u8, allow_empty: bool) bool {
-    if (!validUtf8(value)) return false;
-    return isSaslNameSyntax(value, allow_empty);
-}
-
-fn isSaslNameSyntax(value: []const u8, allow_empty: bool) bool {
-    if (value.len == 0) return allow_empty;
-    var i: usize = 0;
-    while (i < value.len) {
-        const c = value[i];
-        if (c == 0 or c == ',') return false;
-        if (c == '=') {
-            if (i + 2 >= value.len) return false;
-            const pair = value[i + 1 ..][0..2];
-            if (!mem.eql(u8, pair, "2C") and !mem.eql(u8, pair, "3D")) return false;
-            i += 3;
-            continue;
-        }
-        i += 1;
-    }
-    return true;
-}
-
-fn isValue(value: []const u8) bool {
-    if (value.len == 0) return false;
-    const V = @Vector(32, u8);
-    const zeros: V = @splat(0);
-    const commas: V = @splat(',');
-    const high: V = @splat(0x80);
-    var i: usize = 0;
-    while (i + 32 <= value.len) : (i += 32) {
-        const chunk: V = value[i..][0..32].*;
-        const bad = (chunk == zeros) | (chunk == commas) | ((chunk & high) != zeros);
-        if (@reduce(.Or, bad)) return isValueSlow(value);
-    }
-    while (i < value.len) : (i += 1) {
-        const c = value[i];
-        if (c == 0 or c == ',') return false;
-        if (c >= 0x80) return isValueSlow(value);
-    }
-    return true;
-}
-
-fn isValueSlow(value: []const u8) bool {
-    if (!validUtf8(value)) return false;
-    for (value) |c| {
-        if (c == 0 or c == ',') return false;
-    }
-    return true;
+    return ((c | 0x20) -% 'a') <= ('z' - 'a');
 }
 
 fn validateExtension(attr: []const u8, forbidden: []const u8) Error!void {
@@ -687,7 +646,7 @@ fn validateExtension(attr: []const u8, forbidden: []const u8) Error!void {
     if (attr.len < 3) return error.InvalidFormat;
     if (!isAlpha(attr[0]) or attr[1] != '=') return error.InvalidFormat;
     if (mem.findScalar(u8, forbidden, attr[0]) != null) return error.InvalidFormat;
-    if (!isValue(attr[2..])) return error.InvalidFormat;
+    if (!simd.isValue(attr[2..])) return error.InvalidFormat;
 }
 
 fn validateExtensions(input: []const u8, start: usize, forbidden: []const u8) Error!void {
@@ -704,21 +663,12 @@ fn validateExtensions(input: []const u8, start: usize, forbidden: []const u8) Er
 
 fn validateBase64(comptime max_decoded: usize, encoded: []const u8) Error!usize {
     if (encoded.len == 0) return 0;
-    const decoded_len = base64.decodedLen(encoded) catch return error.InvalidFormat;
-    if (decoded_len > max_decoded) return error.NoSpaceLeft;
     var scratch: [max_decoded]u8 = undefined;
-    const decoded = base64.decode(&scratch, encoded) catch return error.InvalidFormat;
-    if (decoded.len != decoded_len) return error.InvalidFormat;
-    return decoded_len;
-}
-
-fn validateBase64Exact(comptime exact: usize, encoded: []const u8) Error!void {
-    if (encoded.len == 0) return error.InvalidFormat;
-    const decoded_len = base64.decodedLen(encoded) catch return error.InvalidFormat;
-    if (decoded_len != exact) return error.InvalidFormat;
-    var scratch: [exact]u8 = undefined;
-    const decoded = base64.decode(&scratch, encoded) catch return error.InvalidFormat;
-    if (decoded.len != exact) return error.InvalidFormat;
+    const decoded = base64.decode(&scratch, encoded) catch |err| return switch (err) {
+        error.NoSpaceLeft => error.NoSpaceLeft,
+        error.InvalidCharacter, error.InvalidPadding => error.InvalidFormat,
+    };
+    return decoded.len;
 }
 
 test "client-first round-trip with escaping, authzid, and channel binding" {
@@ -798,16 +748,10 @@ test "client-first ignores optional extensions and rejects the mandatory one" {
 }
 
 test "server-first parses the RFC 7677 example" {
-    const parsed = try parseServerFirst(
-        "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0," ++
-            "s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096",
-    );
-    try testing.expectEqualStrings(
-        "rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0",
-        parsed.nonce,
-    );
-    try testing.expectEqualStrings("W22ZaJ0SNY7soEsUEjb6gQ==", parsed.salt_b64);
-    try testing.expectEqual(@as(u32, 4096), parsed.iterations);
+    const parsed = try parseServerFirst(test_vectors.server_first);
+    try testing.expectEqualStrings(test_vectors.combined_nonce, parsed.nonce);
+    try testing.expectEqualStrings(test_vectors.salt_b64, parsed.salt_b64);
+    try testing.expectEqual(test_vectors.iterations, parsed.iterations);
 }
 
 test "server-first rejects bad iteration counts and extensions" {
@@ -870,41 +814,32 @@ test "non-canonical base64 is rejected everywhere" {
 test "server-first build matches the RFC 7677 example" {
     var buf: [256]u8 = undefined;
     const built = try buildServerFirst(&buf, .{
-        .nonce = "rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0",
-        .salt_b64 = "W22ZaJ0SNY7soEsUEjb6gQ==",
-        .iterations = 4096,
+        .nonce = test_vectors.combined_nonce,
+        .salt_b64 = test_vectors.salt_b64,
+        .iterations = test_vectors.iterations,
     });
-    try testing.expectEqualStrings(
-        "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0," ++
-            "s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096",
-        built,
-    );
+    try testing.expectEqualStrings(test_vectors.server_first, built);
 }
 
 test "client-final parses and builds the RFC 7677 example" {
-    const final = "c=biws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0," ++
-        "p=dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ=";
-    const parsed = try parseClientFinal(final);
+    const parsed = try parseClientFinal(test_vectors.client_final);
     try testing.expectEqualStrings("biws", parsed.channel_binding_b64);
-    try testing.expectEqualStrings(
-        "rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0",
-        parsed.nonce,
-    );
-    try testing.expectEqualStrings(
-        "dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ=",
-        parsed.proof_b64,
-    );
-    try testing.expectEqualStrings(
-        "c=biws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0",
-        parsed.without_proof,
-    );
+    try testing.expectEqualStrings(test_vectors.combined_nonce, parsed.nonce);
+    try testing.expectEqualStrings(test_vectors.proof_b64, parsed.proof_b64);
+    try testing.expectEqualStrings(test_vectors.client_final_without_proof, parsed.without_proof);
 
-    var proof: [32]u8 = undefined;
-    _ = try base64.decode(&proof, parsed.proof_b64);
+    const proof = try codec.decodeHash(parsed.proof_b64);
     var buf: [256]u8 = undefined;
     const built = try buildClientFinal(&buf, "biws", parsed.nonce, &proof);
-    try testing.expectEqualStrings(final, built.message);
+    try testing.expectEqualStrings(test_vectors.client_final, built.message);
     try testing.expectEqualStrings(parsed.without_proof, built.without_proof);
+
+    var two_step: [256]u8 = undefined;
+    const wp = try buildClientFinalWithoutProof(&two_step, "biws", parsed.nonce);
+    try testing.expectEqualStrings(parsed.without_proof, wp);
+    const finished = try appendClientProof(&two_step, wp.len, &proof);
+    try testing.expectEqualStrings(test_vectors.client_final, finished.message);
+    try testing.expectEqualStrings(parsed.without_proof, finished.without_proof);
 }
 
 test "client-final rejects missing proof, bad order, and mandatory extensions" {
@@ -1025,6 +960,7 @@ test "channel binding data must match the GS2 flag" {
     try testing.expectError(error.InvalidFormat, channelBindingValue(&out, "n,,", "x"));
     try testing.expectError(error.InvalidFormat, channelBindingValue(&out, "y,,", "x"));
     try testing.expectError(error.InvalidFormat, channelBindingValue(&out, "p=tls-unique,,", ""));
+    try testing.expectError(error.InvalidFormat, channelBindingValue(&out, "n,,extra", ""));
 }
 
 test "trusted parsing skips syntax checks" {

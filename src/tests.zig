@@ -1,6 +1,7 @@
 //! Cross-module exchange tests.
 
 const std = @import("std");
+const mem = std.mem;
 const testing = std.testing;
 
 const stdx = @import("stdx");
@@ -131,24 +132,21 @@ test "server accepts a client-final extension in the auth message" {
 
     const without_proof = "c=biws,r=clientserver,x=1";
     var auth_storage: [512]u8 = undefined;
-    var w: stdx.buffer.Slice(u8) = .init(&auth_storage);
-    try w.appendSlice(client_first["n,,".len..]);
-    try w.append(',');
-    try w.appendSlice(server_first);
-    try w.append(',');
-    try w.appendSlice(without_proof);
+    const auth = try message.buildAuthMessage(
+        &auth_storage,
+        client_first["n,,".len..],
+        server_first,
+        without_proof,
+    );
 
-    const signature = kdf.clientSignature(&keys.stored_key, w.constSlice());
+    const signature = kdf.clientSignature(&keys.stored_key, auth);
     const proof = kdf.clientProof(&keys.client_key, &signature);
     var final_buf: [256]u8 = undefined;
-    var fw: stdx.buffer.Slice(u8) = .init(&final_buf);
-    try fw.appendSlice(without_proof);
-    try fw.appendSlice(",p=");
-    const encoded = base64.encode(fw.unusedCapacitySlice(), &proof);
-    fw.resizeUnchecked(fw.len + encoded.len);
+    @memcpy(final_buf[0..without_proof.len], without_proof);
+    const built = try message.appendClientProof(&final_buf, without_proof.len, &proof);
 
-    const verified = try server.verifyClientFinal(fw.constSlice());
-    const expected_server = kdf.serverSignature(&keys.server_key, w.constSlice());
+    const verified = try server.verifyClientFinal(built.message);
+    const expected_server = kdf.serverSignature(&keys.server_key, auth);
     var expected_final: [64]u8 = undefined;
     try testing.expectEqualStrings(
         try message.buildServerFinal(&expected_final, &expected_server),
@@ -176,28 +174,46 @@ test "client accepts a server-first extension in the auth message" {
 
     const without_proof = "c=biws,r=clientserver";
     var auth_storage: [512]u8 = undefined;
-    var aw: stdx.buffer.Slice(u8) = .init(&auth_storage);
-    try aw.appendSlice(client_first["n,,".len..]);
-    try aw.append(',');
-    try aw.appendSlice(server_first);
-    try aw.append(',');
-    try aw.appendSlice(without_proof);
+    const auth = try message.buildAuthMessage(
+        &auth_storage,
+        client_first["n,,".len..],
+        server_first,
+        without_proof,
+    );
 
     const keys = try kdf.deriveKeys("pencil", &salt, 1);
-    const signature = kdf.clientSignature(&keys.stored_key, aw.constSlice());
+    const signature = kdf.clientSignature(&keys.stored_key, auth);
     const proof = kdf.clientProof(&keys.client_key, &signature);
     var expected_final_buf: [256]u8 = undefined;
-    var fw: stdx.buffer.Slice(u8) = .init(&expected_final_buf);
-    try fw.appendSlice(without_proof);
-    try fw.appendSlice(",p=");
-    const encoded = base64.encode(fw.unusedCapacitySlice(), &proof);
-    fw.resizeUnchecked(fw.len + encoded.len);
-    try testing.expectEqualStrings(fw.constSlice(), final);
+    const expected_final = try message.buildClientFinal(
+        &expected_final_buf,
+        "biws",
+        "clientserver",
+        &proof,
+    );
+    try testing.expectEqualStrings(expected_final.message, final);
 
-    const server_signature = kdf.serverSignature(&keys.server_key, aw.constSlice());
+    const server_signature = kdf.serverSignature(&keys.server_key, auth);
     var server_final_buf: [64]u8 = undefined;
     const server_final = try message.buildServerFinal(&server_final_buf, &server_signature);
     try client.verifyServerFinal(server_final);
+}
+
+test "clear wipes Client, Server, and StoredSecret memory" {
+    var secret = try StoredSecret.fromPassword("pencil", "salt", 16);
+    var client: Client = try .init(.{ .username = "user", .nonce = "client" });
+    var server: Server = try .init(.{ .nonce = "server" });
+    try server.acceptClientFirst(client.initialResponse());
+    const sf = try server.serverFirst(secret);
+    try client.beginFinalResponse(sf, "pencil");
+
+    client.clear();
+    server.clear();
+    secret.clear();
+
+    for (mem.asBytes(&client)) |b| try testing.expectEqual(@as(u8, 0), b);
+    for (mem.asBytes(&server)) |b| try testing.expectEqual(@as(u8, 0), b);
+    for (mem.asBytes(&secret)) |b| try testing.expectEqual(@as(u8, 0), b);
 }
 
 test "escaped username round-trips through the exchange" {

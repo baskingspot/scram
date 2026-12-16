@@ -21,7 +21,7 @@ lint:
     ziglint
     ziglint fmt --check src bench build.zig
     nix fmt -- --ci
-    oxfmt --check README.md AGENTS.md .github
+    oxfmt --check README.md AGENTS.md CHANGELOG.md .github
     actionlint
     zizmor .
     just --fmt --check
@@ -31,7 +31,7 @@ lint:
 fmt:
     ziglint fmt src bench build.zig
     nix fmt
-    oxfmt README.md AGENTS.md .github
+    oxfmt README.md AGENTS.md CHANGELOG.md .github
     just --fmt
 
 [doc("Run benchmarks (fast by default); args pass to the binary: just bench -- --benchtime=250ms --filter=Pbkdf2")]

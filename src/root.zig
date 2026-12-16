@@ -30,6 +30,10 @@ test {
     _ = Pbkdf2;
     _ = Server;
     _ = StoredSecret;
+    _ = @import("HmacSha256.zig");
+    _ = @import("Span.zig");
+    _ = @import("codec.zig");
+    _ = @import("simd.zig");
     _ = @import("tests.zig");
     _ = @import("fuzz.zig");
     testing.refAllDecls(@This());

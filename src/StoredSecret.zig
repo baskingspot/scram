@@ -10,12 +10,12 @@ const mem = std.mem;
 const testing = std.testing;
 
 const stdx = @import("stdx");
-const base64 = stdx.base64.standard;
 const buffer = stdx.buffer;
-const fmt = stdx.fmt;
 
+const codec = @import("codec.zig");
 const kdf = @import("kdf.zig");
 const Hash = kdf.Hash;
+const test_vectors = @import("test_vectors.zig");
 
 /// The largest decoded salt this library stores.
 pub const max_salt = @import("message.zig").max_salt;
@@ -48,25 +48,18 @@ pub fn parse(text: []const u8) Error!StoredSecret {
     const iterations_str, const salt_b64 = mem.cutScalar(u8, iter_salt, ':') orelse
         return error.InvalidFormat;
     if (mem.findScalar(u8, salt_b64, ':') != null) return error.InvalidFormat;
-    const iterations = fmt.atoiWith(u32, iterations_str, .{ .leading_zeros = .reject }) catch
-        return error.InvalidFormat;
-    if (iterations == 0) return error.InvalidFormat;
+    const iterations = try codec.parseIterations(iterations_str);
 
-    const salt_len = base64.decodedLen(salt_b64) catch return error.InvalidFormat;
-    if (salt_len == 0) return error.InvalidFormat;
-    if (salt_len > max_salt) return error.NoSpaceLeft;
     var salt: Salt = .empty;
-    salt.resize(salt_len);
-    const decoded_salt = base64.decode(salt.slice(), salt_b64) catch
-        return error.InvalidFormat;
-    if (decoded_salt.len != salt_len) return error.InvalidFormat;
+    const decoded_salt = try codec.decodeSalt(salt.unusedCapacitySlice(), salt_b64);
+    salt.resize(decoded_salt.len);
 
     const stored_b64, const server_b64 = mem.cutScalar(u8, keys_part, ':') orelse
         return error.InvalidFormat;
     if (mem.findScalar(u8, server_b64, ':') != null) return error.InvalidFormat;
 
-    const stored_key = try decodeKey(stored_b64);
-    const server_key = try decodeKey(server_b64);
+    const stored_key = try codec.decodeHash(stored_b64);
+    const server_key = try codec.decodeHash(server_b64);
 
     return .{
         .iterations = iterations,
@@ -81,17 +74,19 @@ pub fn parse(text: []const u8) Error!StoredSecret {
 pub fn format(self: *const StoredSecret, out: []u8) Error![]const u8 {
     var w: buffer.Slice(u8) = .init(out);
     try w.appendSlice("SCRAM-SHA-256$");
-    var iter_buf: [12]u8 = undefined;
-    const iter_str = mem.print(&iter_buf, "{d}", .{self.iterations}) catch
-        unreachable;
-    try w.appendSlice(iter_str);
+    try codec.appendIterations(&w, self.iterations);
     try w.append(':');
-    try appendBase64(&w, self.salt.constSlice());
+    try codec.appendBase64(&w, self.salt.constSlice());
     try w.append('$');
-    try appendBase64(&w, &self.stored_key);
+    try codec.appendBase64(&w, &self.stored_key);
     try w.append(':');
-    try appendBase64(&w, &self.server_key);
+    try codec.appendBase64(&w, &self.server_key);
     return w.constSlice();
+}
+
+/// Wipe the stored keys and salt.
+pub fn clear(self: *StoredSecret) void {
+    crypto.secureZero(u8, mem.asBytes(self));
 }
 
 /// Build a verifier from raw authentication information. This is the generic
@@ -130,48 +125,24 @@ pub fn fromPassword(
     return fromKeys(salt, iterations, keys.stored_key, keys.server_key);
 }
 
-fn decodeKey(encoded: []const u8) Error!Hash {
-    const len = base64.decodedLen(encoded) catch return error.InvalidFormat;
-    if (len != kdf.hash_length) return error.InvalidFormat;
-    var key: Hash = undefined;
-    const decoded = base64.decode(&key, encoded) catch return error.InvalidFormat;
-    if (decoded.len != kdf.hash_length) return error.InvalidFormat;
-    return key;
-}
-
-fn appendBase64(w: *buffer.Slice(u8), bytes: []const u8) Error!void {
-    const encoded_len = base64.encodedLen(bytes.len);
-    if (encoded_len > w.remainingCapacity()) return error.NoSpaceLeft;
-    const encoded = base64.encode(w.unusedCapacitySlice(), bytes);
-    w.resizeUnchecked(w.len + encoded.len);
-}
-
 test "parse and format the RFC 7677 verifier" {
-    const text = "SCRAM-SHA-256$4096:W22ZaJ0SNY7soEsUEjb6gQ==$" ++
-        "WG5d8oPm3OtcPnkdi4Uo7BkeZkBFzpcXkuLmtbsT4qY=:" ++
-        "wfPLwcE6nTWhTAmQ7tl2KeoiWGPlZqQxSrmfPwDl2dU=";
-    const secret = try parse(text);
-    try testing.expectEqual(@as(u32, 4096), secret.iterations);
+    const secret = try parse(test_vectors.stored_secret_text);
+    try testing.expectEqual(test_vectors.iterations, secret.iterations);
     try testing.expectEqual(@as(usize, 16), secret.salt.len);
     try testing.expectEqual(@as(u8, 0x5b), secret.salt.get(0));
 
     var out: [256]u8 = undefined;
-    try testing.expectEqualStrings(text, try secret.format(&out));
+    try testing.expectEqualStrings(test_vectors.stored_secret_text, try secret.format(&out));
 }
 
 test "fromPassword matches the RFC 7677 verifier" {
-    const salt = [_]u8{
-        0x5b, 0x6d, 0x99, 0x68, 0x9d, 0x12, 0x35, 0x8e,
-        0xec, 0xa0, 0x4b, 0x14, 0x12, 0x36, 0xfa, 0x81,
-    };
-    const secret = try StoredSecret.fromPassword("pencil", &salt, 4096);
-    var out: [256]u8 = undefined;
-    try testing.expectEqualStrings(
-        "SCRAM-SHA-256$4096:W22ZaJ0SNY7soEsUEjb6gQ==$" ++
-            "WG5d8oPm3OtcPnkdi4Uo7BkeZkBFzpcXkuLmtbsT4qY=:" ++
-            "wfPLwcE6nTWhTAmQ7tl2KeoiWGPlZqQxSrmfPwDl2dU=",
-        try secret.format(&out),
+    const secret = try StoredSecret.fromPassword(
+        test_vectors.password,
+        &test_vectors.salt,
+        test_vectors.iterations,
     );
+    var out: [256]u8 = undefined;
+    try testing.expectEqualStrings(test_vectors.stored_secret_text, try secret.format(&out));
 }
 
 test "parse rejects malformed verifier strings" {
@@ -220,10 +191,7 @@ test "fromPassword rejects empty salt and zero iterations" {
 }
 
 test "fromKeys builds the same verifier as the PostgreSQL string" {
-    const text = "SCRAM-SHA-256$4096:W22ZaJ0SNY7soEsUEjb6gQ==$" ++
-        "WG5d8oPm3OtcPnkdi4Uo7BkeZkBFzpcXkuLmtbsT4qY=:" ++
-        "wfPLwcE6nTWhTAmQ7tl2KeoiWGPlZqQxSrmfPwDl2dU=";
-    const parsed = try parse(text);
+    const parsed = try parse(test_vectors.stored_secret_text);
     const built = try fromKeys(
         parsed.salt.constSlice(),
         parsed.iterations,

@@ -9,14 +9,16 @@ const std = @import("std");
 const crypto = std.crypto;
 const StdHmacSha256 = crypto.auth.hmac.sha2.HmacSha256;
 const Sha256 = crypto.hash.sha2.Sha256;
+const assert = std.debug.assert;
 const mem = std.mem;
 const testing = std.testing;
 
 const HmacSha256 = @import("HmacSha256.zig");
+const Hash = HmacSha256.Mac;
+const simd = @import("simd.zig");
+const Vec = simd.Vec;
 
 const Pbkdf2 = @This();
-const Hash = [HmacSha256.mac_length]u8;
-const VectorHash = @Vector(32, u8);
 
 // A bounded inner loop lets LLVM schedule the two compressions per iteration
 // without spilling the HMAC states; one runtime-bounded loop is about 15%
@@ -78,7 +80,7 @@ inline fn advance(self: *Pbkdf2, count: u32) void {
         crypto.secureZero(u8, mem.asBytes(&h));
         crypto.secureZero(u8, &digest);
     }
-    var dk: VectorHash = self.dk;
+    var dk: Vec = self.dk;
     while (self.iteration < target) : (self.iteration += 1) {
         h = self.hmac.inner;
         h.update(&self.prev);
@@ -86,7 +88,7 @@ inline fn advance(self: *Pbkdf2, count: u32) void {
         h = self.hmac.outer;
         h.update(&digest);
         h.final(&self.prev);
-        dk ^= @as(VectorHash, self.prev);
+        dk ^= @as(Vec, self.prev);
     }
     self.dk = dk;
 }
@@ -103,6 +105,7 @@ pub fn remaining(self: *const Pbkdf2) u32 {
 
 /// Return the derived salted password. Valid after `step` returns true.
 pub fn result(self: *const Pbkdf2) Hash {
+    assert(self.done());
     return self.dk;
 }
 

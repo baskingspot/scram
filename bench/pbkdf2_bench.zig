@@ -9,12 +9,7 @@ const std = @import("std");
 const scram = @import("scram");
 const testingx = @import("testingx");
 
-const rounds: u32 = 4096;
-
-const salt = [_]u8{
-    0x5b, 0x6d, 0x99, 0x68, 0x9d, 0x12, 0x35, 0x8e,
-    0xec, 0xa0, 0x4b, 0x14, 0x12, 0x36, 0xfa, 0x81,
-};
+const vectors = @import("vectors.zig");
 
 const long_password = "passwordPASSWORDpasswordPASSWORDpasswordPASSWORDpassword" ++
     "PASSWORDpasswordPASSWORDpasswordPASSWORDpasswordPASSWORDpasswordPASSWORD" ++
@@ -24,7 +19,11 @@ pub fn benchmarkHi(b: *testingx.B) !void {
     var sink: u64 = 0;
     defer b.keepAlive(sink);
     while (try b.loop()) {
-        const salted = try scram.kdf.hi(b.blackBox("pencil"), b.blackBox(&salt), rounds);
+        const salted = try scram.kdf.hi(
+            b.blackBox(vectors.password),
+            b.blackBox(&vectors.salt),
+            vectors.rounds,
+        );
         sink ^= std.mem.readInt(u64, salted[0..8], .little);
     }
 }
@@ -35,8 +34,8 @@ pub fn benchmarkHiLongPassword(b: *testingx.B) !void {
     while (try b.loop()) {
         const salted = try scram.kdf.hi(
             b.blackBox(long_password),
-            b.blackBox(&salt),
-            rounds,
+            b.blackBox(&vectors.salt),
+            vectors.rounds,
         );
         sink ^= std.mem.readInt(u64, salted[0..8], .little);
     }
@@ -47,9 +46,9 @@ pub fn benchmarkPbkdf2Chunk64(b: *testingx.B) !void {
     defer b.keepAlive(sink);
     while (try b.loop()) {
         var kdf: scram.Pbkdf2 = try .init(
-            b.blackBox("pencil"),
-            b.blackBox(&salt),
-            rounds,
+            b.blackBox(vectors.password),
+            b.blackBox(&vectors.salt),
+            vectors.rounds,
         );
         while (!kdf.step(64)) {}
         const salted = kdf.result();

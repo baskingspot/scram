@@ -27,6 +27,13 @@ All notable changes to scram are recorded here. The format follows
 - `StoredSecret`: holds salt, iteration count, StoredKey, and ServerKey, built
   from raw keys with `fromKeys` or a password with `fromPassword`. `parse` and
   `format` handle the PostgreSQL `SCRAM-SHA-256$...` verifier string.
+- `Client.clear`, `Server.clear`, and `StoredSecret.clear` wipe buffered
+  secrets and key material; `Client.Error` and `Server.Error` expose explicit
+  error sets.
+- `message.buildAuthMessage`, `message.buildClientFinalWithoutProof`,
+  `message.appendClientProof`, `message.server_final_length`, `kdf.AuthMessage`,
+  `kdf.clientSignatureParts`, and `kdf.serverSignatureParts` for zero-copy
+  `AuthMessage` signing and two-step client-final construction.
 
 ### Changed
 

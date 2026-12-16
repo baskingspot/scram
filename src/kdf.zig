@@ -12,13 +12,23 @@ const testing = std.testing;
 
 const HmacSha256 = @import("HmacSha256.zig");
 const Pbkdf2 = @import("Pbkdf2.zig");
+const simd = @import("simd.zig");
+const test_vectors = @import("test_vectors.zig");
 
 /// The length of a SHA-256 digest in bytes.
 pub const hash_length = Sha256.digest_length;
 
 /// A SHA-256 digest (32 bytes).
 pub const Hash = [hash_length]u8;
-const VectorHash = @Vector(32, u8);
+const Vec = simd.Vec;
+
+/// The three slices whose comma-joined concatenation forms RFC 5802's
+/// AuthMessage.
+pub const AuthMessage = struct {
+    client_first_bare: []const u8,
+    server_first: []const u8,
+    client_final_without_proof: []const u8,
+};
 
 /// Keys derived from a raw password and salt.
 pub const Keys = struct {
@@ -35,26 +45,25 @@ pub const Keys = struct {
 /// Returns `error.InvalidIterations` when `iterations` is zero.
 pub fn hi(password: []const u8, salt: []const u8, iterations: u32) error{InvalidIterations}!Hash {
     var pbkdf2 = try Pbkdf2.init(password, salt, iterations);
+    defer pbkdf2.clear();
     _ = pbkdf2.step(iterations);
-    const salted_password = pbkdf2.result();
-    pbkdf2.clear();
-    return salted_password;
+    return pbkdf2.result();
 }
 
 /// Derive ClientKey, StoredKey, and ServerKey from a salted password.
 pub fn keysFromSaltedPassword(salted_password: *const Hash) Keys {
-    var client_key: Hash = undefined;
-    HmacSha256.create(&client_key, "Client Key", salted_password);
+    var hmac: HmacSha256 = .init(salted_password);
+    defer hmac.clear();
 
-    var stored_key: Hash = undefined;
-    Sha256.hash(&client_key, &stored_key, .{});
+    var client_key: Hash = undefined;
+    hmac.mac("Client Key", &client_key);
 
     var server_key: Hash = undefined;
-    HmacSha256.create(&server_key, "Server Key", salted_password);
+    hmac.mac("Server Key", &server_key);
 
     return .{
         .client_key = client_key,
-        .stored_key = stored_key,
+        .stored_key = storedKey(&client_key),
         .server_key = server_key,
     };
 }
@@ -78,10 +87,24 @@ pub fn clientSignature(stored_key: *const Hash, auth_message: []const u8) Hash {
     return out;
 }
 
+/// ClientSignature = HMAC(StoredKey, AuthMessage) streamed over the three
+/// AuthMessage parts without allocating a combined buffer.
+pub fn clientSignatureParts(stored_key: *const Hash, auth: AuthMessage) Hash {
+    var out: Hash = undefined;
+    HmacSha256.createSlices(&out, &.{
+        auth.client_first_bare,
+        ",",
+        auth.server_first,
+        ",",
+        auth.client_final_without_proof,
+    }, stored_key);
+    return out;
+}
+
 /// ClientProof = ClientKey XOR ClientSignature.
 pub fn clientProof(client_key: *const Hash, client_signature: *const Hash) Hash {
-    const key: VectorHash = client_key.*;
-    const signature: VectorHash = client_signature.*;
+    const key: Vec = client_key.*;
+    const signature: Vec = client_signature.*;
     return key ^ signature;
 }
 
@@ -104,30 +127,49 @@ pub fn serverSignature(server_key: *const Hash, auth_message: []const u8) Hash {
     return out;
 }
 
+/// ServerSignature = HMAC(ServerKey, AuthMessage) streamed over the three
+/// AuthMessage parts without allocating a combined buffer.
+pub fn serverSignatureParts(server_key: *const Hash, auth: AuthMessage) Hash {
+    var out: Hash = undefined;
+    HmacSha256.createSlices(&out, &.{
+        auth.client_first_bare,
+        ",",
+        auth.server_first,
+        ",",
+        auth.client_final_without_proof,
+    }, server_key);
+    return out;
+}
+
 test "RFC 7677 keys" {
-    const salt = [_]u8{
-        0x5b, 0x6d, 0x99, 0x68, 0x9d, 0x12, 0x35, 0x8e,
-        0xec, 0xa0, 0x4b, 0x14, 0x12, 0x36, 0xfa, 0x81,
+    const keys = try deriveKeys(
+        test_vectors.password,
+        &test_vectors.salt,
+        test_vectors.iterations,
+    );
+    try testing.expectEqualSlices(u8, &test_vectors.client_key, &keys.client_key);
+    try testing.expectEqualSlices(u8, &test_vectors.stored_key, &keys.stored_key);
+    try testing.expectEqualSlices(u8, &test_vectors.server_key, &keys.server_key);
+}
+
+test "streaming signatures match flat AuthMessage signatures" {
+    const auth: AuthMessage = .{
+        .client_first_bare = test_vectors.client_first["n,,".len..],
+        .server_first = test_vectors.server_first,
+        .client_final_without_proof = test_vectors.client_final_without_proof,
     };
-    const keys = try deriveKeys("pencil", &salt, 4096);
-    try testing.expectEqualSlices(u8, &[_]u8{
-        0xa6, 0x0f, 0xc9, 0x23, 0xd6, 0x7e, 0x86, 0x44,
-        0xa9, 0x2d, 0x16, 0xb9, 0x6e, 0xda, 0x5e, 0xf4,
-        0x65, 0x6b, 0x0c, 0x72, 0x5c, 0x48, 0x43, 0x74,
-        0xbe, 0x25, 0x53, 0x55, 0x76, 0x99, 0x6e, 0x8b,
-    }, &keys.client_key);
-    try testing.expectEqualSlices(u8, &[_]u8{
-        0x58, 0x6e, 0x5d, 0xf2, 0x83, 0xe6, 0xdc, 0xeb,
-        0x5c, 0x3e, 0x79, 0x1d, 0x8b, 0x85, 0x28, 0xec,
-        0x19, 0x1e, 0x66, 0x40, 0x45, 0xce, 0x97, 0x17,
-        0x92, 0xe2, 0xe6, 0xb5, 0xbb, 0x13, 0xe2, 0xa6,
-    }, &keys.stored_key);
-    try testing.expectEqualSlices(u8, &[_]u8{
-        0xc1, 0xf3, 0xcb, 0xc1, 0xc1, 0x3a, 0x9d, 0x35,
-        0xa1, 0x4c, 0x09, 0x90, 0xee, 0xd9, 0x76, 0x29,
-        0xea, 0x22, 0x58, 0x63, 0xe5, 0x66, 0xa4, 0x31,
-        0x4a, 0xb9, 0x9f, 0x3f, 0x00, 0xe5, 0xd9, 0xd5,
-    }, &keys.server_key);
+    const flat = test_vectors.client_first["n,,".len..] ++ "," ++
+        test_vectors.server_first ++ "," ++ test_vectors.client_final_without_proof;
+    try testing.expectEqualSlices(
+        u8,
+        &clientSignature(&test_vectors.stored_key, flat),
+        &clientSignatureParts(&test_vectors.stored_key, auth),
+    );
+    try testing.expectEqualSlices(
+        u8,
+        &serverSignature(&test_vectors.server_key, flat),
+        &serverSignatureParts(&test_vectors.server_key, auth),
+    );
 }
 
 test "zero iterations is rejected" {
