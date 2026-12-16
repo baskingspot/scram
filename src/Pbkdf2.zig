@@ -82,10 +82,10 @@ inline fn advance(self: *Pbkdf2, count: u32) void {
     }
     var dk: Vec = self.dk;
     while (self.iteration < target) : (self.iteration += 1) {
-        h = self.hmac.inner;
+        h = HmacSha256.sha256FromMidstate(self.hmac.inner);
         h.update(&self.prev);
         h.final(&digest);
-        h = self.hmac.outer;
+        h = HmacSha256.sha256FromMidstate(self.hmac.outer);
         h.update(&digest);
         h.final(&self.prev);
         dk ^= @as(Vec, self.prev);

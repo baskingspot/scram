@@ -29,6 +29,9 @@ pub const server_final_length: usize = "v=".len + base64.encodedLen(kdf.hash_len
 /// The largest decoded salt accepted from the wire.
 pub const max_salt: usize = 128;
 
+/// The largest GS2 channel-binding type name accepted.
+pub const max_channel_binding_name: usize = 128;
+
 /// The largest decoded channel-binding data accepted.
 pub const max_channel_binding_data: usize = 128;
 
@@ -239,6 +242,7 @@ pub fn buildClientFirst(out: []u8, options: ClientFirstOptions) Error!BuiltClien
         .not_offered => try w.append('y'),
         .used => |binding| {
             if (!simd.isCbName(binding.name)) return error.InvalidFormat;
+            if (binding.name.len > max_channel_binding_name) return error.NoSpaceLeft;
             if (binding.data.len == 0) return error.InvalidFormat;
             if (binding.data.len > max_channel_binding_data) return error.NoSpaceLeft;
             try w.appendSlice("p=");

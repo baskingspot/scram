@@ -1,12 +1,14 @@
 //! SCRAM-SHA-256 client exchange state machine.
 //!
-//! Builds the client-first message, parses the server-first message, derives
-//! the proof (blocking or in bounded PBKDF2 steps), builds the client-final
-//! message, and verifies the server-final signature.
+//! `Client` is the self-contained form with inline fixed-capacity buffers;
+//! `Client.Borrowed` runs the exact same state machine over caller-owned
+//! storage so embedders with their own IO buffers pay only for the crypto
+//! state (~200 bytes) instead of inline message copies.
 
 const std = @import("std");
 const crypto = std.crypto;
 const assert = std.debug.assert;
+const math = std.math;
 const mem = std.mem;
 const testing = std.testing;
 
@@ -57,65 +59,71 @@ pub const Options = struct {
     channel_binding: Message.ChannelBindingMode = .none,
 };
 
-const Phase = enum { initial, deriving, derived, final_ready };
+const CryptoStep = union(enum) {
+    deriving: Pbkdf2,
+    derived: Hash,
+};
+
+const Active = struct {
+    server_first: buffer.Array(u8, max_message),
+    crypto: CryptoStep,
+    server_nonce: Span,
+};
+
+const FinalReady = struct {
+    client_final: buffer.Array(u8, max_message),
+    expected_server_signature: Hash,
+};
+
+const State = union(enum) {
+    cleared,
+    initial,
+    active: Active,
+    final_ready: FinalReady,
+};
 
 client_first: buffer.Array(u8, max_message),
-channel_binding: buffer.Array(u8, max_message),
-server_first: buffer.Array(u8, max_message),
-client_final: buffer.Array(u8, max_message),
-expected_server_signature: Hash,
-pbkdf2: Pbkdf2,
-phase: Phase,
+binding_data: buffer.Array(u8, Message.max_channel_binding_data),
+state: State,
 gs2_header_len: u16,
 client_nonce: Span,
-server_nonce: Span,
 
 /// Start an exchange and build the client-first message.
 pub fn init(options: Options) Error!Client {
-    var self: Client = .{
-        .client_first = .empty,
-        .channel_binding = .empty,
-        .server_first = .empty,
-        .client_final = .empty,
-        .expected_server_signature = undefined,
-        .pbkdf2 = undefined,
-        .phase = .initial,
-        .gs2_header_len = 0,
-        .client_nonce = .empty,
-        .server_nonce = .empty,
-    };
-
-    const built = try Message.buildClientFirst(self.client_first.unusedCapacitySlice(), .{
+    var client_first: buffer.Array(u8, max_message) = .empty;
+    const built = try Message.buildClientFirst(client_first.unusedCapacitySlice(), .{
         .username = options.username,
         .allow_empty_username = options.allow_empty_username,
         .nonce = options.nonce,
         .authzid = options.authzid,
         .channel_binding = options.channel_binding,
     });
-    self.client_first.resize(built.message.len);
-    self.gs2_header_len = @intCast(built.gs2_header.len);
-    self.client_nonce = .{
-        .offset = @intCast(built.message.len - options.nonce.len),
-        .len = @intCast(options.nonce.len),
-    };
+    client_first.resize(built.message.len);
 
-    const binding_data: []const u8 = switch (options.channel_binding) {
-        .used => |binding| binding.data,
-        else => &.{},
-    };
-    const gs2_header = self.client_first.constSlice()[0..self.gs2_header_len];
-    const value = try Message.channelBindingValue(
-        self.channel_binding.unusedCapacitySlice(),
-        gs2_header,
-        binding_data,
-    );
-    self.channel_binding.resize(value.len);
+    var binding_data: buffer.Array(u8, Message.max_channel_binding_data) = .empty;
+    switch (options.channel_binding) {
+        .used => |binding| try binding_data.appendSlice(binding.data),
+        else => {},
+    }
+    if (base64.encodedLen(built.gs2_header.len + binding_data.len) > max_message) {
+        return error.NoSpaceLeft;
+    }
 
-    return self;
+    return .{
+        .client_first = client_first,
+        .binding_data = binding_data,
+        .state = .initial,
+        .gs2_header_len = @intCast(built.gs2_header.len),
+        .client_nonce = .{
+            .offset = @intCast(built.message.len - options.nonce.len),
+            .len = @intCast(options.nonce.len),
+        },
+    };
 }
 
 /// The client-first-message bytes to send to the server.
 pub fn initialResponse(self: *const Client) []const u8 {
+    assert(self.state != .cleared);
     return self.client_first.constSlice();
 }
 
@@ -130,7 +138,8 @@ pub fn finalResponse(
     password: []const u8,
 ) Error![]const u8 {
     try self.beginFinalResponse(server_first, password);
-    assert(self.step(self.pbkdf2.rounds));
+    const rounds = self.state.active.crypto.deriving.rounds;
+    assert(self.step(rounds));
     return self.finishFinalResponse();
 }
 
@@ -144,66 +153,376 @@ pub fn beginFinalResponse(
     server_first: []const u8,
     password: []const u8,
 ) Error!void {
-    if (self.phase != .initial) return error.InvalidState;
-    self.server_first.clear();
-    try self.server_first.appendSlice(server_first);
-
-    const parsed = try Message.parseServerFirst(self.server_first.constSlice());
-    if (parsed.iterations > max_iterations) return error.InvalidFormat;
+    if (self.state != .initial) return error.InvalidState;
+    if (server_first.len > max_message) return error.NoSpaceLeft;
 
     const client_nonce = self.client_nonce.slice(self.client_first.constSlice());
-    if (!mem.startsWith(u8, parsed.nonce, client_nonce)) return error.InvalidFormat;
+    const started = try startDerivation(client_nonce, server_first, password);
 
-    const channel_binding = self.channel_binding.constSlice();
-    const final_needed = "c=".len + channel_binding.len + ",r=".len + parsed.nonce.len +
-        ",p=".len + base64.encodedLen(kdf.hash_length);
-    if (final_needed > max_message) return error.NoSpaceLeft;
+    const final_needed = finalResponseLenFor(
+        self.gs2_header_len,
+        self.binding_data.len,
+        started.server_nonce.len,
+    );
+    if (final_needed > max_message) {
+        var pbkdf2 = started.pbkdf2;
+        pbkdf2.clear();
+        return error.NoSpaceLeft;
+    }
 
-    self.server_nonce = .from(self.server_first.constSlice(), parsed.nonce);
-
-    var salt_buf: [Message.max_salt]u8 = undefined;
-    const salt = codec.decodeSalt(&salt_buf, parsed.salt_b64) catch unreachable;
-
-    self.pbkdf2 = Pbkdf2.init(password, salt, parsed.iterations) catch unreachable;
-    self.phase = .deriving;
+    var stored_server_first: buffer.Array(u8, max_message) = .empty;
+    stored_server_first.appendSliceAssumeCapacity(server_first);
+    self.state = .{ .active = .{
+        .server_first = stored_server_first,
+        .crypto = .{ .deriving = started.pbkdf2 },
+        .server_nonce = started.server_nonce,
+    } };
 }
 
 /// Run up to `iterations` PBKDF2 steps. Returns true when derivation is done;
 /// call `finishFinalResponse` after that. A count of zero performs no work
 /// and reports whether the derivation is already complete.
 pub fn step(self: *Client, iterations: u32) bool {
-    assert(self.phase == .deriving);
-    const done = self.pbkdf2.step(iterations);
-    if (done) self.phase = .derived;
+    assert(self.state == .active);
+    assert(self.state.active.crypto == .deriving);
+    const active = &self.state.active;
+    const done = active.crypto.deriving.step(iterations);
+    if (done) {
+        const salted_password = active.crypto.deriving.result();
+        active.crypto.deriving.clear();
+        active.crypto = .{ .derived = salted_password };
+    }
     return done;
 }
 
 /// Build the client-final-message from the completed derivation and remember
 /// the expected ServerSignature for `verifyServerFinal`.
 pub fn finishFinalResponse(self: *Client) Error![]const u8 {
-    if (self.phase != .derived) return error.InvalidState;
-    var salted_password = self.pbkdf2.result();
+    if (self.state != .active or self.state.active.crypto != .derived) {
+        return error.InvalidState;
+    }
+    const active = &self.state.active;
+    var salted_password = active.crypto.derived;
     defer crypto.secureZero(u8, &salted_password);
-    self.pbkdf2.clear();
+    crypto.secureZero(u8, &active.crypto.derived);
 
-    var keys = kdf.keysFromSaltedPassword(&salted_password);
+    var client_final: buffer.Array(u8, max_message) = .empty;
+    const result = try completeFinalResponse(
+        client_final.unusedCapacitySlice(),
+        &salted_password,
+        self.client_first.constSlice(),
+        self.gs2_header_len,
+        self.binding_data.constSlice(),
+        active.server_first.constSlice(),
+        active.server_nonce,
+    );
+    client_final.resize(result.message.len);
+    self.binding_data.secureClear();
+    self.state = .{ .final_ready = .{
+        .client_final = client_final,
+        .expected_server_signature = result.expected_server_signature,
+    } };
+    return self.state.final_ready.client_final.constSlice();
+}
+
+/// Verify a server-final-message against the remembered ServerSignature.
+///
+/// A server error (`e=`) returns `error.ServerError`; a malformed message or a
+/// signature that does not match returns `error.InvalidFormat`.
+pub fn verifyServerFinal(self: *const Client, server_final: []const u8) Error!void {
+    if (self.state != .final_ready) return error.InvalidState;
+    return verifySignature(&self.state.final_ready.expected_server_signature, server_final);
+}
+
+/// Wipe any in-flight PBKDF2 key state, expected signature, and buffered
+/// messages. Call this before dropping a client abandoned mid-derivation.
+pub fn clear(self: *Client) void {
+    crypto.secureZero(u8, mem.asBytes(self));
+}
+
+/// Client exchange state machine over caller-owned message storage.
+///
+/// Runs the same RFC 5802 / RFC 7677 validation and incremental PBKDF2
+/// derivation as `Client`, but stores borrowed slices instead of inline
+/// 512-byte message buffers. The caller must keep:
+/// - the `client_first` buffer passed to `init` (and any channel-binding data
+///   slice in `Options.channel_binding`) alive until `finishFinalResponse`
+///   returns;
+/// - the `server_first` slice passed to `beginFinalResponse` alive until
+///   `finishFinalResponse` returns.
+///
+/// Once `finishFinalResponse` returns, only the 32-byte expected server
+/// signature remains live for `verifyServerFinal`.
+pub const Borrowed = struct {
+    const BorrowedState = union(enum) {
+        cleared,
+        initial: struct {
+            client_first: []const u8,
+            binding_data: []const u8,
+            gs2_header_len: u16,
+            client_nonce: Span,
+        },
+        deriving: struct {
+            pbkdf2: Pbkdf2,
+            client_first: []const u8,
+            binding_data: []const u8,
+            server_first: []const u8,
+            gs2_header_len: u16,
+            server_nonce: Span,
+        },
+        derived: struct {
+            salted_password: Hash,
+            client_first: []const u8,
+            binding_data: []const u8,
+            server_first: []const u8,
+            gs2_header_len: u16,
+            server_nonce: Span,
+        },
+        final_ready: Hash,
+    };
+
+    state: BorrowedState,
+
+    /// Start an exchange and write the client-first message into
+    /// `client_first_buf`. The caller must keep the written prefix alive (and
+    /// any channel-binding data slice) until `finishFinalResponse` returns.
+    pub fn init(client_first_buf: []u8, options: Options) Error!Borrowed {
+        const built = try Message.buildClientFirst(client_first_buf, .{
+            .username = options.username,
+            .allow_empty_username = options.allow_empty_username,
+            .nonce = options.nonce,
+            .authzid = options.authzid,
+            .channel_binding = options.channel_binding,
+        });
+        if (built.message.len > math.maxInt(u16)) return error.NoSpaceLeft;
+        if (built.gs2_header.len > max_message) return error.NoSpaceLeft;
+
+        const binding_data: []const u8 = switch (options.channel_binding) {
+            .used => |binding| binding.data,
+            else => &.{},
+        };
+
+        return .{
+            .state = .{ .initial = .{
+                .client_first = built.message,
+                .binding_data = binding_data,
+                .gs2_header_len = @intCast(built.gs2_header.len),
+                .client_nonce = .{
+                    .offset = @intCast(built.message.len - options.nonce.len),
+                    .len = @intCast(options.nonce.len),
+                },
+            } },
+        };
+    }
+
+    /// The client-first-message slice written into `client_first_buf`. Valid
+    /// until `finishFinalResponse`.
+    pub fn initialResponse(self: *const Borrowed) []const u8 {
+        return switch (self.state) {
+            .initial => |s| s.client_first,
+            .deriving => |s| s.client_first,
+            .derived => |s| s.client_first,
+            .cleared, .final_ready => unreachable,
+        };
+    }
+
+    /// Complete the exchange in one call: parse `server_first`, derive the
+    /// keys, and write the client-final-message into `out`.
+    pub fn finalResponse(
+        self: *Borrowed,
+        out: []u8,
+        server_first: []const u8,
+        password: []const u8,
+    ) Error![]const u8 {
+        try self.beginFinalResponse(server_first, password);
+        const rounds = self.state.deriving.pbkdf2.rounds;
+        assert(self.step(rounds));
+        return self.finishFinalResponse(out);
+    }
+
+    /// Parse `server_first`, validate its nonce and iteration count, and start
+    /// incremental PBKDF2 derivation.
+    ///
+    /// The caller must keep `server_first` alive until `finishFinalResponse`
+    /// returns. `password` is expanded into keyed HMAC state here and may be
+    /// wiped immediately after this returns.
+    pub fn beginFinalResponse(
+        self: *Borrowed,
+        server_first: []const u8,
+        password: []const u8,
+    ) Error!void {
+        if (self.state != .initial) return error.InvalidState;
+        if (server_first.len > math.maxInt(u16)) return error.NoSpaceLeft;
+
+        const init_state = self.state.initial;
+        const client_nonce = init_state.client_nonce.slice(init_state.client_first);
+        const started = try startDerivation(client_nonce, server_first, password);
+
+        self.state = .{ .deriving = .{
+            .pbkdf2 = started.pbkdf2,
+            .client_first = init_state.client_first,
+            .binding_data = init_state.binding_data,
+            .server_first = server_first,
+            .gs2_header_len = init_state.gs2_header_len,
+            .server_nonce = started.server_nonce,
+        } };
+    }
+
+    /// Run up to `iterations` PBKDF2 steps. Returns true when derivation is
+    /// done; call `finishFinalResponse` after that. A count of zero performs
+    /// no work and reports whether the derivation is already complete.
+    pub fn step(self: *Borrowed, iterations: u32) bool {
+        assert(self.state == .deriving);
+        const d = &self.state.deriving;
+        const done = d.pbkdf2.step(iterations);
+        if (done) {
+            const salted_password = d.pbkdf2.result();
+            const client_first = d.client_first;
+            const binding_data = d.binding_data;
+            const server_first = d.server_first;
+            const gs2_header_len = d.gs2_header_len;
+            const server_nonce = d.server_nonce;
+            d.pbkdf2.clear();
+            self.state = .{ .derived = .{
+                .salted_password = salted_password,
+                .client_first = client_first,
+                .binding_data = binding_data,
+                .server_first = server_first,
+                .gs2_header_len = gs2_header_len,
+                .server_nonce = server_nonce,
+            } };
+        }
+        return done;
+    }
+
+    /// Exact byte length of the client-final-message that `finishFinalResponse`
+    /// will write. Valid after `beginFinalResponse` and before
+    /// `finishFinalResponse`.
+    pub fn finalResponseLen(self: *const Borrowed) usize {
+        return switch (self.state) {
+            .deriving => |s| finalResponseLenFor(
+                s.gs2_header_len,
+                s.binding_data.len,
+                s.server_nonce.len,
+            ),
+            .derived => |s| finalResponseLenFor(
+                s.gs2_header_len,
+                s.binding_data.len,
+                s.server_nonce.len,
+            ),
+            .cleared, .initial, .final_ready => unreachable,
+        };
+    }
+
+    /// Write the client-final-message into `out` and remember the expected
+    /// ServerSignature for `verifyServerFinal`.
+    ///
+    /// If `out` is shorter than `finalResponseLen()`, returns
+    /// `error.NoSpaceLeft` without discarding the derived key, so the caller
+    /// may retry with a larger buffer.
+    pub fn finishFinalResponse(self: *Borrowed, out: []u8) Error![]const u8 {
+        if (self.state != .derived) return error.InvalidState;
+        if (out.len < self.finalResponseLen()) return error.NoSpaceLeft;
+
+        const d = &self.state.derived;
+        var salted_password = d.salted_password;
+        defer crypto.secureZero(u8, &salted_password);
+        crypto.secureZero(u8, &d.salted_password);
+
+        const result = try completeFinalResponse(
+            out,
+            &salted_password,
+            d.client_first,
+            d.gs2_header_len,
+            d.binding_data,
+            d.server_first,
+            d.server_nonce,
+        );
+        self.state = .{ .final_ready = result.expected_server_signature };
+        return result.message;
+    }
+
+    /// Verify a server-final-message against the remembered ServerSignature.
+    ///
+    /// A server error (`e=`) returns `error.ServerError`; a malformed message
+    /// or a signature that does not match returns `error.InvalidFormat`.
+    pub fn verifyServerFinal(self: *const Borrowed, server_final: []const u8) Error!void {
+        if (self.state != .final_ready) return error.InvalidState;
+        return verifySignature(&self.state.final_ready, server_final);
+    }
+
+    /// Wipe any in-flight PBKDF2 state, derived key, or expected signature.
+    pub fn clear(self: *Borrowed) void {
+        crypto.secureZero(u8, mem.asBytes(self));
+    }
+};
+
+const StartedDerivation = struct {
+    pbkdf2: Pbkdf2,
+    server_nonce: Span,
+};
+
+fn startDerivation(
+    client_nonce: []const u8,
+    server_first: []const u8,
+    password: []const u8,
+) Error!StartedDerivation {
+    const parsed = try Message.parseServerFirst(server_first);
+    if (parsed.iterations > max_iterations) return error.InvalidFormat;
+    if (!mem.startsWith(u8, parsed.nonce, client_nonce)) return error.InvalidFormat;
+
+    var salt_buf: [Message.max_salt]u8 = undefined;
+    const salt = codec.decodeSalt(&salt_buf, parsed.salt_b64) catch unreachable;
+
+    return .{
+        .pbkdf2 = Pbkdf2.init(password, salt, parsed.iterations) catch unreachable,
+        .server_nonce = .from(server_first, parsed.nonce),
+    };
+}
+
+fn finalResponseLenFor(
+    gs2_header_len: u16,
+    binding_data_len: usize,
+    server_nonce_len: u16,
+) usize {
+    const cbind_b64_len = base64.encodedLen(@as(usize, gs2_header_len) + binding_data_len);
+    return "c=".len + cbind_b64_len + ",r=".len + @as(usize, server_nonce_len) +
+        ",p=".len + base64.encodedLen(kdf.hash_length);
+}
+
+const CompletedFinal = struct {
+    message: []const u8,
+    expected_server_signature: Hash,
+};
+
+fn completeFinalResponse(
+    out: []u8,
+    salted_password: *const Hash,
+    client_first: []const u8,
+    gs2_header_len: u16,
+    binding_data: []const u8,
+    server_first: []const u8,
+    server_nonce: Span,
+) Error!CompletedFinal {
+    var keys = kdf.keysFromSaltedPassword(salted_password);
     defer crypto.secureZero(u8, mem.asBytes(&keys));
 
-    const client_first = self.client_first.constSlice();
-    const client_first_bare = client_first[self.gs2_header_len..];
-    const server_first = self.server_first.constSlice();
-    const server_nonce = self.server_nonce.slice(server_first);
+    var cbind_buf: [base64.encodedLen(max_message + Message.max_channel_binding_data)]u8 =
+        undefined;
+    const channel_binding_b64 = try Message.channelBindingValue(
+        &cbind_buf,
+        client_first[0..gs2_header_len],
+        binding_data,
+    );
 
-    self.client_final.clear();
-    const out = self.client_final.unusedCapacitySlice();
     const without_proof = try Message.buildClientFinalWithoutProof(
         out,
-        self.channel_binding.constSlice(),
-        server_nonce,
+        channel_binding_b64,
+        server_nonce.slice(server_first),
     );
 
     const auth: kdf.AuthMessage = .{
-        .client_first_bare = client_first_bare,
+        .client_first_bare = client_first[gs2_header_len..],
         .server_first = server_first,
         .client_final_without_proof = without_proof,
     };
@@ -212,35 +531,25 @@ pub fn finishFinalResponse(self: *Client) Error![]const u8 {
     defer crypto.secureZero(u8, &client_signature);
     var proof = kdf.clientProof(&keys.client_key, &client_signature);
     defer crypto.secureZero(u8, &proof);
-    self.expected_server_signature = kdf.serverSignatureParts(&keys.server_key, auth);
+    const expected_server_signature = kdf.serverSignatureParts(&keys.server_key, auth);
 
     const built = try Message.appendClientProof(out, without_proof.len, &proof);
-    self.client_final.resize(built.message.len);
-    self.phase = .final_ready;
-    return self.client_final.constSlice();
+    return .{
+        .message = built.message,
+        .expected_server_signature = expected_server_signature,
+    };
 }
 
-/// Verify a server-final-message against the remembered ServerSignature.
-///
-/// A server error (`e=`) returns `error.ServerError`; a malformed message or a
-/// signature that does not match returns `error.InvalidFormat`.
-pub fn verifyServerFinal(self: *const Client, server_final: []const u8) Error!void {
-    if (self.phase != .final_ready) return error.InvalidState;
+fn verifySignature(expected_server_signature: *const Hash, server_final: []const u8) Error!void {
     const parsed = try Message.parseServerFinal(server_final);
     const verifier_b64 = switch (parsed) {
         .verifier => |value| value,
         .server_error => return error.ServerError,
     };
     const received = codec.decodeHash(verifier_b64) catch unreachable;
-    if (!crypto.timing_safe.eql(Hash, received, self.expected_server_signature)) {
+    if (!crypto.timing_safe.eql(Hash, received, expected_server_signature.*)) {
         return error.InvalidFormat;
     }
-}
-
-/// Wipe any in-flight PBKDF2 key state, expected signature, and buffered
-/// messages. Call this before dropping a client abandoned mid-derivation.
-pub fn clear(self: *Client) void {
-    crypto.secureZero(u8, mem.asBytes(self));
 }
 
 test "RFC 7677 client exchange" {
@@ -271,6 +580,57 @@ test "incremental client exchange matches the RFC 7677 vector" {
     while (!done) done = client.step(64);
     try testing.expectEqualStrings(test_vectors.client_final, try client.finishFinalResponse());
     try client.verifyServerFinal(test_vectors.server_final);
+}
+
+test "borrowed client exchange matches RFC 7677 blocking and incremental" {
+    var cf_buf: [64]u8 = undefined;
+    var client: Borrowed = try .init(&cf_buf, .{
+        .username = test_vectors.username,
+        .nonce = test_vectors.client_nonce,
+    });
+    defer client.clear();
+    try testing.expectEqualStrings(test_vectors.client_first, client.initialResponse());
+
+    var final_buf: [128]u8 = undefined;
+    const final = try client.finalResponse(
+        &final_buf,
+        test_vectors.server_first,
+        test_vectors.password,
+    );
+    try testing.expectEqualStrings(test_vectors.client_final, final);
+    try client.verifyServerFinal(test_vectors.server_final);
+    try testing.expectError(error.ServerError, client.verifyServerFinal("e=invalid-proof"));
+
+    // Incremental path with a short-buffer retry on finishFinalResponse.
+    var inc: Borrowed = try .init(&cf_buf, .{
+        .username = test_vectors.username,
+        .nonce = test_vectors.client_nonce,
+    });
+    defer inc.clear();
+    try inc.beginFinalResponse(test_vectors.server_first, test_vectors.password);
+    try testing.expectEqual(test_vectors.client_final.len, inc.finalResponseLen());
+    while (!inc.step(64)) {}
+
+    var small: [16]u8 = undefined;
+    try testing.expectError(error.NoSpaceLeft, inc.finishFinalResponse(&small));
+    const inc_final = try inc.finishFinalResponse(&final_buf);
+    try testing.expectEqualStrings(test_vectors.client_final, inc_final);
+    try inc.verifyServerFinal(test_vectors.server_final);
+}
+
+test "borrowed client clear wipes all bytes and rejects further calls" {
+    var cf_buf: [64]u8 = undefined;
+    var client: Borrowed = try .init(&cf_buf, .{
+        .username = "user",
+        .nonce = "nonce",
+    });
+    try client.beginFinalResponse("r=nonceserver,s=c2FsdA==,i=16", "pencil");
+    client.clear();
+    for (mem.asBytes(&client)) |b| try testing.expectEqual(@as(u8, 0), b);
+    try testing.expectError(
+        error.InvalidState,
+        client.verifyServerFinal(test_vectors.server_final),
+    );
 }
 
 test "client rejects a server nonce without the client nonce prefix" {
@@ -311,4 +671,13 @@ test "client rejects a server nonce that cannot fit the client-final message" {
         error.NoSpaceLeft,
         client.beginFinalResponse(&server_first_buf, "pencil"),
     );
+}
+
+test "struct size and alignment budgets" {
+    try testing.expect(@sizeOf(Pbkdf2) <= 144);
+    try testing.expect(@alignOf(Pbkdf2) <= 4);
+    try testing.expect(@sizeOf(Borrowed) <= 208);
+    try testing.expect(@alignOf(Borrowed) <= 8);
+    try testing.expect(@sizeOf(Client) <= 1344);
+    try testing.expect(@alignOf(Client) <= 4);
 }

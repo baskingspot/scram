@@ -19,7 +19,7 @@
       "depth": 0,
       "parent": null,
       "signature": "pub const Client = @import(\"Client.zig\")",
-      "docs": "SCRAM-SHA-256 client exchange state machine.\n\nBuilds the client-first message, parses the server-first message, derives\nthe proof (blocking or in bounded PBKDF2 steps), builds the client-final\nmessage, and verifies the server-final signature.\n",
+      "docs": "SCRAM-SHA-256 client exchange state machine.\n\n`Client` is the self-contained form with inline fixed-capacity buffers;\n`Client.Borrowed` runs the exact same state machine over caller-owned\nstorage so embedders with their own IO buffers pay only for the crypto\nstate (~200 bytes) instead of inline message copies.\n",
       "file": "src/root.zig",
       "line": 12
     },
@@ -32,7 +32,7 @@
       "signature": "pub const max_message = Message.max_message",
       "docs": "The message capacity inherited from `message.max_message`.\n",
       "file": "src/Client.zig",
-      "line": 26
+      "line": 28
     },
     {
       "name": "Error",
@@ -43,7 +43,7 @@
       "signature": "pub const Error = Message.Error || error{\n    InvalidState,\n    ServerError,\n}",
       "docs": "Errors returned by the client exchange state machine.\n",
       "file": "src/Client.zig",
-      "line": 31
+      "line": 33
     },
     {
       "name": "max_iterations",
@@ -54,7 +54,7 @@
       "signature": "pub const max_iterations: u32 = 1 << 20",
       "docs": "The largest server iteration count a client accepts. RFC 5802 sets no\nmaximum, and a hostile server can send a large count to pin a core in\nPBKDF2. 2^20 is 256 times PostgreSQL's default of 4096.\n",
       "file": "src/Client.zig",
-      "line": 39
+      "line": 41
     },
     {
       "name": "Options",
@@ -65,7 +65,7 @@
       "signature": "pub const Options = struct",
       "docs": "Client construction options.\n",
       "file": "src/Client.zig",
-      "line": 43
+      "line": 45
     },
     {
       "name": "username",
@@ -76,7 +76,7 @@
       "signature": "username: []const u8",
       "docs": "The unescaped authentication identity. Empty sends `n=` and requires\n`allow_empty_username`; PostgreSQL clients use that because the startup\nmessage names the user.\n",
       "file": "src/Client.zig",
-      "line": 47
+      "line": 49
     },
     {
       "name": "allow_empty_username",
@@ -87,7 +87,7 @@
       "signature": "allow_empty_username: bool = false",
       "docs": "Accept an empty username for a protocol that carries the identity out\nof band, such as PostgreSQL.\n",
       "file": "src/Client.zig",
-      "line": 50
+      "line": 52
     },
     {
       "name": "authzid",
@@ -98,7 +98,7 @@
       "signature": "authzid: ?[]const u8 = null",
       "docs": "The unescaped authorization identity, if any.\n",
       "file": "src/Client.zig",
-      "line": 52
+      "line": 54
     },
     {
       "name": "nonce",
@@ -109,7 +109,7 @@
       "signature": "nonce: []const u8",
       "docs": "The client nonce. Printable ASCII excluding comma, non-empty. Callers\ngenerate it from random bytes; this library performs no IO.\n",
       "file": "src/Client.zig",
-      "line": 55
+      "line": 57
     },
     {
       "name": "channel_binding",
@@ -120,7 +120,7 @@
       "signature": "channel_binding: Message.ChannelBindingMode = .none",
       "docs": "How the client uses GS2 channel binding.\n",
       "file": "src/Client.zig",
-      "line": 57
+      "line": 59
     },
     {
       "name": "client_first",
@@ -131,73 +131,29 @@
       "signature": "client_first: buffer.Array(u8, max_message)",
       "docs": "",
       "file": "src/Client.zig",
-      "line": 62
+      "line": 85
     },
     {
-      "name": "channel_binding",
-      "fqn": "Client.channel_binding",
+      "name": "binding_data",
+      "fqn": "Client.binding_data",
       "kind": "field",
       "depth": 1,
       "parent": "Client",
-      "signature": "channel_binding: buffer.Array(u8, max_message)",
+      "signature": "binding_data: buffer.Array(u8, Message.max_channel_binding_data)",
       "docs": "",
       "file": "src/Client.zig",
-      "line": 63
+      "line": 86
     },
     {
-      "name": "server_first",
-      "fqn": "Client.server_first",
+      "name": "state",
+      "fqn": "Client.state",
       "kind": "field",
       "depth": 1,
       "parent": "Client",
-      "signature": "server_first: buffer.Array(u8, max_message)",
+      "signature": "state: State",
       "docs": "",
       "file": "src/Client.zig",
-      "line": 64
-    },
-    {
-      "name": "client_final",
-      "fqn": "Client.client_final",
-      "kind": "field",
-      "depth": 1,
-      "parent": "Client",
-      "signature": "client_final: buffer.Array(u8, max_message)",
-      "docs": "",
-      "file": "src/Client.zig",
-      "line": 65
-    },
-    {
-      "name": "expected_server_signature",
-      "fqn": "Client.expected_server_signature",
-      "kind": "field",
-      "depth": 1,
-      "parent": "Client",
-      "signature": "expected_server_signature: Hash",
-      "docs": "",
-      "file": "src/Client.zig",
-      "line": 66
-    },
-    {
-      "name": "pbkdf2",
-      "fqn": "Client.pbkdf2",
-      "kind": "field",
-      "depth": 1,
-      "parent": "Client",
-      "signature": "pbkdf2: Pbkdf2",
-      "docs": "",
-      "file": "src/Client.zig",
-      "line": 67
-    },
-    {
-      "name": "phase",
-      "fqn": "Client.phase",
-      "kind": "field",
-      "depth": 1,
-      "parent": "Client",
-      "signature": "phase: Phase",
-      "docs": "",
-      "file": "src/Client.zig",
-      "line": 68
+      "line": 87
     },
     {
       "name": "gs2_header_len",
@@ -208,7 +164,7 @@
       "signature": "gs2_header_len: u16",
       "docs": "",
       "file": "src/Client.zig",
-      "line": 69
+      "line": 88
     },
     {
       "name": "client_nonce",
@@ -219,18 +175,7 @@
       "signature": "client_nonce: Span",
       "docs": "",
       "file": "src/Client.zig",
-      "line": 70
-    },
-    {
-      "name": "server_nonce",
-      "fqn": "Client.server_nonce",
-      "kind": "field",
-      "depth": 1,
-      "parent": "Client",
-      "signature": "server_nonce: Span",
-      "docs": "",
-      "file": "src/Client.zig",
-      "line": 71
+      "line": 89
     },
     {
       "name": "init",
@@ -241,7 +186,7 @@
       "signature": "pub fn init(options: Options) Error!Client",
       "docs": "Start an exchange and build the client-first message.\n",
       "file": "src/Client.zig",
-      "line": 74
+      "line": 92
     },
     {
       "name": "initialResponse",
@@ -252,7 +197,7 @@
       "signature": "pub fn initialResponse(self: *const Client) []const u8",
       "docs": "The client-first-message bytes to send to the server.\n",
       "file": "src/Client.zig",
-      "line": 118
+      "line": 125
     },
     {
       "name": "finalResponse",
@@ -263,7 +208,7 @@
       "signature": "pub fn finalResponse(\n    self: *Client,\n    server_first: []const u8,\n    password: []const u8,\n) Error![]const u8",
       "docs": "Complete the exchange in one call: parse `server_first`, derive the keys,\nand return the client-final-message.\n\nUse `beginFinalResponse`, `step`, and `finishFinalResponse` instead when\nthe caller's event loop must stay responsive during PBKDF2.\n",
       "file": "src/Client.zig",
-      "line": 127
+      "line": 135
     },
     {
       "name": "beginFinalResponse",
@@ -274,7 +219,7 @@
       "signature": "pub fn beginFinalResponse(\n    self: *Client,\n    server_first: []const u8,\n    password: []const u8,\n) Error!void",
       "docs": "Parse `server_first`, validate its nonce and iteration count, and start\nincremental PBKDF2 derivation.\n\nThe password is expanded into keyed HMAC state here, so the caller can\nrelease or wipe it as soon as this returns.\n",
       "file": "src/Client.zig",
-      "line": 142
+      "line": 151
     },
     {
       "name": "step",
@@ -285,7 +230,7 @@
       "signature": "pub fn step(self: *Client, iterations: u32) bool",
       "docs": "Run up to `iterations` PBKDF2 steps. Returns true when derivation is done;\ncall `finishFinalResponse` after that. A count of zero performs no work\nand reports whether the derivation is already complete.\n",
       "file": "src/Client.zig",
-      "line": 174
+      "line": 185
     },
     {
       "name": "finishFinalResponse",
@@ -296,7 +241,7 @@
       "signature": "pub fn finishFinalResponse(self: *Client) Error![]const u8",
       "docs": "Build the client-final-message from the completed derivation and remember\nthe expected ServerSignature for `verifyServerFinal`.\n",
       "file": "src/Client.zig",
-      "line": 183
+      "line": 200
     },
     {
       "name": "verifyServerFinal",
@@ -307,7 +252,7 @@
       "signature": "pub fn verifyServerFinal(self: *const Client, server_final: []const u8) Error!void",
       "docs": "Verify a server-final-message against the remembered ServerSignature.\n\nA server error (`e=`) returns `error.ServerError`; a malformed message or a\nsignature that does not match returns `error.InvalidFormat`.\n",
       "file": "src/Client.zig",
-      "line": 227
+      "line": 232
     },
     {
       "name": "clear",
@@ -318,7 +263,128 @@
       "signature": "pub fn clear(self: *Client) void",
       "docs": "Wipe any in-flight PBKDF2 key state, expected signature, and buffered\nmessages. Call this before dropping a client abandoned mid-derivation.\n",
       "file": "src/Client.zig",
-      "line": 242
+      "line": 239
+    },
+    {
+      "name": "Borrowed",
+      "fqn": "Client.Borrowed",
+      "kind": "struct",
+      "depth": 1,
+      "parent": "Client",
+      "signature": "pub const Borrowed = struct",
+      "docs": "Client exchange state machine over caller-owned message storage.\n\nRuns the same RFC 5802 / RFC 7677 validation and incremental PBKDF2\nderivation as `Client`, but stores borrowed slices instead of inline\n512-byte message buffers. The caller must keep:\n- the `client_first` buffer passed to `init` (and any channel-binding data\n  slice in `Options.channel_binding`) alive until `finishFinalResponse`\n  returns;\n- the `server_first` slice passed to `beginFinalResponse` alive until\n  `finishFinalResponse` returns.\n\nOnce `finishFinalResponse` returns, only the 32-byte expected server\nsignature remains live for `verifyServerFinal`.\n",
+      "file": "src/Client.zig",
+      "line": 256
+    },
+    {
+      "name": "state",
+      "fqn": "Client.Borrowed.state",
+      "kind": "field",
+      "depth": 2,
+      "parent": "Client.Borrowed",
+      "signature": "state: BorrowedState",
+      "docs": "",
+      "file": "src/Client.zig",
+      "line": 284
+    },
+    {
+      "name": "init",
+      "fqn": "Client.Borrowed.init",
+      "kind": "function",
+      "depth": 2,
+      "parent": "Client.Borrowed",
+      "signature": "pub fn init(client_first_buf: []u8, options: Options) Error!Borrowed",
+      "docs": "Start an exchange and write the client-first message into\n`client_first_buf`. The caller must keep the written prefix alive (and\nany channel-binding data slice) until `finishFinalResponse` returns.\n",
+      "file": "src/Client.zig",
+      "line": 289
+    },
+    {
+      "name": "initialResponse",
+      "fqn": "Client.Borrowed.initialResponse",
+      "kind": "function",
+      "depth": 2,
+      "parent": "Client.Borrowed",
+      "signature": "pub fn initialResponse(self: *const Borrowed) []const u8",
+      "docs": "The client-first-message slice written into `client_first_buf`. Valid\nuntil `finishFinalResponse`.\n",
+      "file": "src/Client.zig",
+      "line": 320
+    },
+    {
+      "name": "finalResponse",
+      "fqn": "Client.Borrowed.finalResponse",
+      "kind": "function",
+      "depth": 2,
+      "parent": "Client.Borrowed",
+      "signature": "pub fn finalResponse(\n        self: *Borrowed,\n        out: []u8,\n        server_first: []const u8,\n        password: []const u8,\n    ) Error![]const u8",
+      "docs": "Complete the exchange in one call: parse `server_first`, derive the\nkeys, and write the client-final-message into `out`.\n",
+      "file": "src/Client.zig",
+      "line": 331
+    },
+    {
+      "name": "beginFinalResponse",
+      "fqn": "Client.Borrowed.beginFinalResponse",
+      "kind": "function",
+      "depth": 2,
+      "parent": "Client.Borrowed",
+      "signature": "pub fn beginFinalResponse(\n        self: *Borrowed,\n        server_first: []const u8,\n        password: []const u8,\n    ) Error!void",
+      "docs": "Parse `server_first`, validate its nonce and iteration count, and start\nincremental PBKDF2 derivation.\n\nThe caller must keep `server_first` alive until `finishFinalResponse`\nreturns. `password` is expanded into keyed HMAC state here and may be\nwiped immediately after this returns.\n",
+      "file": "src/Client.zig",
+      "line": 349
+    },
+    {
+      "name": "step",
+      "fqn": "Client.Borrowed.step",
+      "kind": "function",
+      "depth": 2,
+      "parent": "Client.Borrowed",
+      "signature": "pub fn step(self: *Borrowed, iterations: u32) bool",
+      "docs": "Run up to `iterations` PBKDF2 steps. Returns true when derivation is\ndone; call `finishFinalResponse` after that. A count of zero performs\nno work and reports whether the derivation is already complete.\n",
+      "file": "src/Client.zig",
+      "line": 374
+    },
+    {
+      "name": "finalResponseLen",
+      "fqn": "Client.Borrowed.finalResponseLen",
+      "kind": "function",
+      "depth": 2,
+      "parent": "Client.Borrowed",
+      "signature": "pub fn finalResponseLen(self: *const Borrowed) usize",
+      "docs": "Exact byte length of the client-final-message that `finishFinalResponse`\nwill write. Valid after `beginFinalResponse` and before\n`finishFinalResponse`.\n",
+      "file": "src/Client.zig",
+      "line": 401
+    },
+    {
+      "name": "finishFinalResponse",
+      "fqn": "Client.Borrowed.finishFinalResponse",
+      "kind": "function",
+      "depth": 2,
+      "parent": "Client.Borrowed",
+      "signature": "pub fn finishFinalResponse(self: *Borrowed, out: []u8) Error![]const u8",
+      "docs": "Write the client-final-message into `out` and remember the expected\nServerSignature for `verifyServerFinal`.\n\nIf `out` is shorter than `finalResponseLen()`, returns\n`error.NoSpaceLeft` without discarding the derived key, so the caller\nmay retry with a larger buffer.\n",
+      "file": "src/Client.zig",
+      "line": 423
+    },
+    {
+      "name": "verifyServerFinal",
+      "fqn": "Client.Borrowed.verifyServerFinal",
+      "kind": "function",
+      "depth": 2,
+      "parent": "Client.Borrowed",
+      "signature": "pub fn verifyServerFinal(self: *const Borrowed, server_final: []const u8) Error!void",
+      "docs": "Verify a server-final-message against the remembered ServerSignature.\n\nA server error (`e=`) returns `error.ServerError`; a malformed message\nor a signature that does not match returns `error.InvalidFormat`.\n",
+      "file": "src/Client.zig",
+      "line": 449
+    },
+    {
+      "name": "clear",
+      "fqn": "Client.Borrowed.clear",
+      "kind": "function",
+      "depth": 2,
+      "parent": "Client.Borrowed",
+      "signature": "pub fn clear(self: *Borrowed) void",
+      "docs": "Wipe any in-flight PBKDF2 state, derived key, or expected signature.\n",
+      "file": "src/Client.zig",
+      "line": 455
     },
     {
       "name": "kdf",
@@ -607,6 +673,17 @@
       "line": 30
     },
     {
+      "name": "max_channel_binding_name",
+      "fqn": "message.max_channel_binding_name",
+      "kind": "constant",
+      "depth": 1,
+      "parent": "message",
+      "signature": "pub const max_channel_binding_name: usize = 128",
+      "docs": "The largest GS2 channel-binding type name accepted.\n",
+      "file": "src/message.zig",
+      "line": 33
+    },
+    {
       "name": "max_channel_binding_data",
       "fqn": "message.max_channel_binding_data",
       "kind": "constant",
@@ -615,7 +692,7 @@
       "signature": "pub const max_channel_binding_data: usize = 128",
       "docs": "The largest decoded channel-binding data accepted.\n",
       "file": "src/message.zig",
-      "line": 33
+      "line": 36
     },
     {
       "name": "Error",
@@ -626,7 +703,7 @@
       "signature": "pub const Error = error{\n    InvalidFormat,\n    NoSpaceLeft,\n    ExtensionsNotSupported,\n    InvalidUsernameEncoding,\n}",
       "docs": "The syntax or capacity error shared by the message codecs.\n",
       "file": "src/message.zig",
-      "line": 36
+      "line": 39
     },
     {
       "name": "Binding",
@@ -637,7 +714,7 @@
       "signature": "pub const Binding = struct",
       "docs": "A channel binding type and its external data.\n",
       "file": "src/message.zig",
-      "line": 44
+      "line": 47
     },
     {
       "name": "name",
@@ -648,7 +725,7 @@
       "signature": "name: []const u8",
       "docs": "The channel binding type name, such as `tls-server-end-point`.\n",
       "file": "src/message.zig",
-      "line": 46
+      "line": 49
     },
     {
       "name": "data",
@@ -659,7 +736,7 @@
       "signature": "data: []const u8",
       "docs": "The channel binding data supplied by the security layer.\n",
       "file": "src/message.zig",
-      "line": 48
+      "line": 51
     },
     {
       "name": "ChannelBindingMode",
@@ -670,7 +747,7 @@
       "signature": "pub const ChannelBindingMode = union(enum)",
       "docs": "How the client uses GS2 channel binding.\n",
       "file": "src/message.zig",
-      "line": 52
+      "line": 55
     },
     {
       "name": "none",
@@ -681,7 +758,7 @@
       "signature": "none",
       "docs": "GS2 flag `n`: the client does not support channel binding.\n",
       "file": "src/message.zig",
-      "line": 54
+      "line": 57
     },
     {
       "name": "not_offered",
@@ -692,7 +769,7 @@
       "signature": "not_offered",
       "docs": "GS2 flag `y`: the client supports channel binding, but the server did\nnot offer it.\n",
       "file": "src/message.zig",
-      "line": 57
+      "line": 60
     },
     {
       "name": "used",
@@ -703,7 +780,7 @@
       "signature": "used: Binding",
       "docs": "GS2 flag `p=<name>`: the client uses channel binding.\n",
       "file": "src/message.zig",
-      "line": 59
+      "line": 62
     },
     {
       "name": "Gs2Flag",
@@ -714,7 +791,7 @@
       "signature": "pub const Gs2Flag = union(enum)",
       "docs": "The parsed GS2 channel-binding flag from a client-first message.\n",
       "file": "src/message.zig",
-      "line": 63
+      "line": 66
     },
     {
       "name": "none",
@@ -725,7 +802,7 @@
       "signature": "none",
       "docs": "`n`: the client does not support channel binding.\n",
       "file": "src/message.zig",
-      "line": 65
+      "line": 68
     },
     {
       "name": "not_offered",
@@ -736,7 +813,7 @@
       "signature": "not_offered",
       "docs": "`y`: the client supports channel binding, but thinks the server does not.\n",
       "file": "src/message.zig",
-      "line": 67
+      "line": 70
     },
     {
       "name": "used",
@@ -747,7 +824,7 @@
       "signature": "used: []const u8",
       "docs": "`p=<name>`: the client uses channel binding of this type.\n",
       "file": "src/message.zig",
-      "line": 69
+      "line": 72
     },
     {
       "name": "ClientFirst",
@@ -758,7 +835,7 @@
       "signature": "pub const ClientFirst = struct",
       "docs": "Fields parsed from a client-first message. Every slice borrows the input.\n",
       "file": "src/message.zig",
-      "line": 73
+      "line": 76
     },
     {
       "name": "gs2_header",
@@ -769,7 +846,7 @@
       "signature": "gs2_header: []const u8",
       "docs": "The exact GS2 header, ending in a comma.\n",
       "file": "src/message.zig",
-      "line": 75
+      "line": 78
     },
     {
       "name": "flag",
@@ -780,7 +857,7 @@
       "signature": "flag: Gs2Flag",
       "docs": "The channel-binding flag and, for `p`, the type name.\n",
       "file": "src/message.zig",
-      "line": 77
+      "line": 80
     },
     {
       "name": "authzid",
@@ -791,7 +868,7 @@
       "signature": "authzid: ?[]const u8",
       "docs": "The escaped authorization identity after `a=`, if present.\n",
       "file": "src/message.zig",
-      "line": 79
+      "line": 82
     },
     {
       "name": "username",
@@ -802,7 +879,7 @@
       "signature": "username: []const u8",
       "docs": "The escaped authentication identity after `n=`. Empty is accepted for\nPostgreSQL, which sends `n=` and uses the startup user.\n",
       "file": "src/message.zig",
-      "line": 82
+      "line": 85
     },
     {
       "name": "nonce",
@@ -813,7 +890,7 @@
       "signature": "nonce: []const u8",
       "docs": "The client nonce after `r=`.\n",
       "file": "src/message.zig",
-      "line": 84
+      "line": 87
     },
     {
       "name": "bare",
@@ -824,7 +901,7 @@
       "signature": "bare: []const u8",
       "docs": "The raw client-first-message-bare slice after the GS2 header.\n",
       "file": "src/message.zig",
-      "line": 86
+      "line": 89
     },
     {
       "name": "Validation",
@@ -835,7 +912,7 @@
       "signature": "pub const Validation = enum",
       "docs": "Validation level for the message parsers.\n",
       "file": "src/message.zig",
-      "line": 90
+      "line": 93
     },
     {
       "name": "strict",
@@ -846,7 +923,7 @@
       "signature": "strict",
       "docs": "Enforce the RFC 5802 ABNF: UTF-8 names and values, character ranges,\ncanonical base64, extension grammar, and the reserved `m` attribute.\n",
       "file": "src/message.zig",
-      "line": 93
+      "line": 96
     },
     {
       "name": "trusted",
@@ -857,7 +934,7 @@
       "signature": "trusted",
       "docs": "Trust the input. Skip syntax checks that are not needed to locate the\nfields. Use only for bytes already validated or produced by a trusted\npeer.\n",
       "file": "src/message.zig",
-      "line": 97
+      "line": 100
     },
     {
       "name": "ParseOptions",
@@ -868,7 +945,7 @@
       "signature": "pub const ParseOptions = struct",
       "docs": "Options shared by the message parsers.\n",
       "file": "src/message.zig",
-      "line": 102
+      "line": 105
     },
     {
       "name": "validation",
@@ -879,7 +956,7 @@
       "signature": "validation: Validation = .strict",
       "docs": "Syntax check level. The default rejects malformed input.\n",
       "file": "src/message.zig",
-      "line": 104
+      "line": 107
     },
     {
       "name": "ParseClientFirstOptions",
@@ -890,7 +967,7 @@
       "signature": "pub const ParseClientFirstOptions = struct",
       "docs": "Options for `parseClientFirst`.\n",
       "file": "src/message.zig",
-      "line": 109
+      "line": 112
     },
     {
       "name": "allow_empty_username",
@@ -901,7 +978,7 @@
       "signature": "allow_empty_username: bool = false",
       "docs": "Accept an empty username (`n=`). RFC 5802 requires at least one\ncharacter, but PostgreSQL carries the identity in its startup message\nand sends an empty username.\n",
       "file": "src/message.zig",
-      "line": 113
+      "line": 116
     },
     {
       "name": "validation",
@@ -912,7 +989,7 @@
       "signature": "validation: Validation = .strict",
       "docs": "Syntax check level. The default rejects malformed input.\n",
       "file": "src/message.zig",
-      "line": 115
+      "line": 118
     },
     {
       "name": "ClientFirstOptions",
@@ -923,7 +1000,7 @@
       "signature": "pub const ClientFirstOptions = struct",
       "docs": "Options for `buildClientFirst`.\n",
       "file": "src/message.zig",
-      "line": 120
+      "line": 123
     },
     {
       "name": "username",
@@ -934,7 +1011,7 @@
       "signature": "username: []const u8 = \"\"",
       "docs": "The unescaped authentication identity. Empty is rejected unless\n`allow_empty_username` is set.\n",
       "file": "src/message.zig",
-      "line": 123
+      "line": 126
     },
     {
       "name": "allow_empty_username",
@@ -945,7 +1022,7 @@
       "signature": "allow_empty_username: bool = false",
       "docs": "Accept an empty username for a protocol that carries the identity out\nof band, such as PostgreSQL.\n",
       "file": "src/message.zig",
-      "line": 126
+      "line": 129
     },
     {
       "name": "nonce",
@@ -956,7 +1033,7 @@
       "signature": "nonce: []const u8",
       "docs": "The client nonce. Printable ASCII excluding comma, non-empty.\n",
       "file": "src/message.zig",
-      "line": 128
+      "line": 131
     },
     {
       "name": "authzid",
@@ -967,7 +1044,7 @@
       "signature": "authzid: ?[]const u8 = null",
       "docs": "The unescaped authorization identity, if any.\n",
       "file": "src/message.zig",
-      "line": 130
+      "line": 133
     },
     {
       "name": "channel_binding",
@@ -978,7 +1055,7 @@
       "signature": "channel_binding: ChannelBindingMode = .none",
       "docs": "The channel-binding mode.\n",
       "file": "src/message.zig",
-      "line": 132
+      "line": 135
     },
     {
       "name": "BuiltClientFirst",
@@ -989,7 +1066,7 @@
       "signature": "pub const BuiltClientFirst = struct",
       "docs": "Result of `buildClientFirst`. Both slices point into the output buffer.\n",
       "file": "src/message.zig",
-      "line": 136
+      "line": 139
     },
     {
       "name": "message",
@@ -1000,7 +1077,7 @@
       "signature": "message: []const u8",
       "docs": "The complete client-first-message.\n",
       "file": "src/message.zig",
-      "line": 138
+      "line": 141
     },
     {
       "name": "gs2_header",
@@ -1011,7 +1088,7 @@
       "signature": "gs2_header: []const u8",
       "docs": "Its prefix through the GS2 header's trailing comma.\n",
       "file": "src/message.zig",
-      "line": 140
+      "line": 143
     },
     {
       "name": "ServerFirst",
@@ -1022,7 +1099,7 @@
       "signature": "pub const ServerFirst = struct",
       "docs": "Fields parsed from a server-first message. Every slice borrows the input.\n",
       "file": "src/message.zig",
-      "line": 144
+      "line": 147
     },
     {
       "name": "nonce",
@@ -1033,7 +1110,7 @@
       "signature": "nonce: []const u8",
       "docs": "The combined nonce after `r=`.\n",
       "file": "src/message.zig",
-      "line": 146
+      "line": 149
     },
     {
       "name": "salt_b64",
@@ -1044,7 +1121,7 @@
       "signature": "salt_b64: []const u8",
       "docs": "The base64 salt after `s=`.\n",
       "file": "src/message.zig",
-      "line": 148
+      "line": 151
     },
     {
       "name": "iterations",
@@ -1055,7 +1132,7 @@
       "signature": "iterations: u32",
       "docs": "The iteration count after `i=`.\n",
       "file": "src/message.zig",
-      "line": 150
+      "line": 153
     },
     {
       "name": "ClientFinal",
@@ -1066,7 +1143,7 @@
       "signature": "pub const ClientFinal = struct",
       "docs": "Fields parsed from a client-final message. Every slice borrows the input.\n",
       "file": "src/message.zig",
-      "line": 154
+      "line": 157
     },
     {
       "name": "channel_binding_b64",
@@ -1077,7 +1154,7 @@
       "signature": "channel_binding_b64: []const u8",
       "docs": "The base64 channel-binding value after `c=`.\n",
       "file": "src/message.zig",
-      "line": 156
+      "line": 159
     },
     {
       "name": "nonce",
@@ -1088,7 +1165,7 @@
       "signature": "nonce: []const u8",
       "docs": "The combined nonce after `r=`.\n",
       "file": "src/message.zig",
-      "line": 158
+      "line": 161
     },
     {
       "name": "proof_b64",
@@ -1099,7 +1176,7 @@
       "signature": "proof_b64: []const u8",
       "docs": "The base64 proof after `p=`.\n",
       "file": "src/message.zig",
-      "line": 160
+      "line": 163
     },
     {
       "name": "without_proof",
@@ -1110,7 +1187,7 @@
       "signature": "without_proof: []const u8",
       "docs": "The client-final-message-without-proof slice used in AuthMessage.\n",
       "file": "src/message.zig",
-      "line": 162
+      "line": 165
     },
     {
       "name": "BuiltClientFinal",
@@ -1121,7 +1198,7 @@
       "signature": "pub const BuiltClientFinal = struct",
       "docs": "Result of `buildClientFinal`. Both slices point into the output buffer.\n",
       "file": "src/message.zig",
-      "line": 166
+      "line": 169
     },
     {
       "name": "message",
@@ -1132,7 +1209,7 @@
       "signature": "message: []const u8",
       "docs": "The complete client-final-message.\n",
       "file": "src/message.zig",
-      "line": 168
+      "line": 171
     },
     {
       "name": "without_proof",
@@ -1143,7 +1220,7 @@
       "signature": "without_proof: []const u8",
       "docs": "Its prefix before `,p=`.\n",
       "file": "src/message.zig",
-      "line": 170
+      "line": 173
     },
     {
       "name": "ServerFinal",
@@ -1154,7 +1231,7 @@
       "signature": "pub const ServerFinal = union(enum)",
       "docs": "A parsed server-final message. Every slice borrows the input.\n",
       "file": "src/message.zig",
-      "line": 174
+      "line": 177
     },
     {
       "name": "verifier",
@@ -1165,7 +1242,7 @@
       "signature": "verifier: []const u8",
       "docs": "A verifier after `v=`, base64-encoded.\n",
       "file": "src/message.zig",
-      "line": 176
+      "line": 179
     },
     {
       "name": "server_error",
@@ -1176,7 +1253,7 @@
       "signature": "server_error: []const u8",
       "docs": "A server-error-value after `e=`, unescaped.\n",
       "file": "src/message.zig",
-      "line": 178
+      "line": 181
     },
     {
       "name": "parseClientFirst",
@@ -1187,7 +1264,7 @@
       "signature": "pub fn parseClientFirst(input: []const u8) Error!ClientFirst",
       "docs": "Parse a client-first-message.\n\nValidates the GS2 header, the SASL name escaping, the nonce character set,\nand the absence of the mandatory extension attribute `m`. Rejects an empty\nusername; use `parseClientFirstWith` to accept one.\n",
       "file": "src/message.zig",
-      "line": 186
+      "line": 189
     },
     {
       "name": "parseClientFirstWith",
@@ -1198,7 +1275,7 @@
       "signature": "pub fn parseClientFirstWith(\n    input: []const u8,\n    options: ParseClientFirstOptions,\n) Error!ClientFirst",
       "docs": "Parse a client-first-message with options.\n",
       "file": "src/message.zig",
-      "line": 191
+      "line": 194
     },
     {
       "name": "buildClientFirst",
@@ -1209,7 +1286,7 @@
       "signature": "pub fn buildClientFirst(out: []u8, options: ClientFirstOptions) Error!BuiltClientFirst",
       "docs": "Build a client-first-message into `out`.\n",
       "file": "src/message.zig",
-      "line": 231
+      "line": 234
     },
     {
       "name": "parseServerFirst",
@@ -1220,7 +1297,7 @@
       "signature": "pub fn parseServerFirst(input: []const u8) Error!ServerFirst",
       "docs": "Parse a server-first-message.\n\nEnforces the `r`, `s`, `i` order, canonical base64 salt, a positive\niteration count with no leading zeros, and no mandatory extension `m`.\nThe iteration cap for a client is applied by `Client`, not here.\n",
       "file": "src/message.zig",
-      "line": 274
+      "line": 278
     },
     {
       "name": "parseServerFirstWith",
@@ -1231,7 +1308,7 @@
       "signature": "pub fn parseServerFirstWith(input: []const u8, options: ParseOptions) Error!ServerFirst",
       "docs": "Parse a server-first-message with options.\n",
       "file": "src/message.zig",
-      "line": 279
+      "line": 283
     },
     {
       "name": "ServerFirstOptions",
@@ -1242,7 +1319,7 @@
       "signature": "pub const ServerFirstOptions = struct",
       "docs": "Options for `buildServerFirst`.\n",
       "file": "src/message.zig",
-      "line": 320
+      "line": 324
     },
     {
       "name": "nonce",
@@ -1253,7 +1330,7 @@
       "signature": "nonce: []const u8",
       "docs": "The combined client and server nonce.\n",
       "file": "src/message.zig",
-      "line": 322
+      "line": 326
     },
     {
       "name": "salt_b64",
@@ -1264,7 +1341,7 @@
       "signature": "salt_b64: []const u8",
       "docs": "The base64 salt.\n",
       "file": "src/message.zig",
-      "line": 324
+      "line": 328
     },
     {
       "name": "iterations",
@@ -1275,7 +1352,7 @@
       "signature": "iterations: u32",
       "docs": "The iteration count. Must be positive.\n",
       "file": "src/message.zig",
-      "line": 326
+      "line": 330
     },
     {
       "name": "buildServerFirst",
@@ -1286,7 +1363,7 @@
       "signature": "pub fn buildServerFirst(out: []u8, options: ServerFirstOptions) Error![]const u8",
       "docs": "Build a server-first-message into `out`.\n",
       "file": "src/message.zig",
-      "line": 330
+      "line": 334
     },
     {
       "name": "parseClientFinal",
@@ -1297,7 +1374,7 @@
       "signature": "pub fn parseClientFinal(input: []const u8) Error!ClientFinal",
       "docs": "Parse a client-final-message.\n\nEnforces the `c`, `r`, `[, extensions]`, `p` order, canonical base64 for\n`c` and `p`, an exact 32-byte proof, and no mandatory extension `m`.\n",
       "file": "src/message.zig",
-      "line": 350
+      "line": 354
     },
     {
       "name": "parseClientFinalWith",
@@ -1308,7 +1385,7 @@
       "signature": "pub fn parseClientFinalWith(input: []const u8, options: ParseOptions) Error!ClientFinal",
       "docs": "Parse a client-final-message with options.\n",
       "file": "src/message.zig",
-      "line": 355
+      "line": 359
     },
     {
       "name": "buildClientFinalWithoutProof",
@@ -1319,7 +1396,7 @@
       "signature": "pub fn buildClientFinalWithoutProof(\n    out: []u8,\n    channel_binding_b64: []const u8,\n    nonce: []const u8,\n) Error![]const u8",
       "docs": "Build the client-final-message-without-proof (`c=<cb>,r=<nonce>`) into `out`.\n\nUse with `appendClientProof` when the caller needs `without_proof` to compute\n`AuthMessage` and `ClientProof` before finishing the message.\n",
       "file": "src/message.zig",
-      "line": 401
+      "line": 405
     },
     {
       "name": "appendClientProof",
@@ -1330,7 +1407,7 @@
       "signature": "pub fn appendClientProof(\n    out: []u8,\n    without_proof_len: usize,\n    proof: []const u8,\n) Error!BuiltClientFinal",
       "docs": "Append `,p=<base64(proof)>` after `without_proof_len` bytes already written\nto `out`.\n",
       "file": "src/message.zig",
-      "line": 420
+      "line": 424
     },
     {
       "name": "buildClientFinal",
@@ -1341,7 +1418,7 @@
       "signature": "pub fn buildClientFinal(\n    out: []u8,\n    channel_binding_b64: []const u8,\n    nonce: []const u8,\n    proof: []const u8,\n) Error!BuiltClientFinal",
       "docs": "Build a client-final-message into `out`.\n\n`proof` is the raw 32-byte ClientProof.\n",
       "file": "src/message.zig",
-      "line": 440
+      "line": 444
     },
     {
       "name": "buildAuthMessage",
@@ -1352,7 +1429,7 @@
       "signature": "pub fn buildAuthMessage(\n    out: []u8,\n    client_first_bare: []const u8,\n    server_first: []const u8,\n    client_final_without_proof: []const u8,\n) Error![]const u8",
       "docs": "Build the RFC 5802 AuthMessage (`client_first_bare,server_first,client_final_without_proof`)\ninto `out`.\n",
       "file": "src/message.zig",
-      "line": 453
+      "line": 457
     },
     {
       "name": "parseServerFinal",
@@ -1363,7 +1440,7 @@
       "signature": "pub fn parseServerFinal(input: []const u8) Error!ServerFinal",
       "docs": "Parse a server-final-message.\n\nAccepts a verifier `v=` or a server error `e=`, followed by optional\nextensions. Rejects the mandatory extension `m`.\n",
       "file": "src/message.zig",
-      "line": 472
+      "line": 476
     },
     {
       "name": "parseServerFinalWith",
@@ -1374,7 +1451,7 @@
       "signature": "pub fn parseServerFinalWith(input: []const u8, options: ParseOptions) Error!ServerFinal",
       "docs": "Parse a server-final-message with options.\n",
       "file": "src/message.zig",
-      "line": 477
+      "line": 481
     },
     {
       "name": "buildServerFinal",
@@ -1385,7 +1462,7 @@
       "signature": "pub fn buildServerFinal(out: []u8, verifier: []const u8) Error![]const u8",
       "docs": "Build a server-final-message with `v=<base64(verifier)>`.\n",
       "file": "src/message.zig",
-      "line": 503
+      "line": 507
     },
     {
       "name": "buildServerError",
@@ -1396,7 +1473,7 @@
       "signature": "pub fn buildServerError(out: []u8, server_error: []const u8) Error![]const u8",
       "docs": "Build a server-final-message with `e=<server_error>`.\n",
       "file": "src/message.zig",
-      "line": 512
+      "line": 516
     },
     {
       "name": "escapeName",
@@ -1407,7 +1484,7 @@
       "signature": "pub fn escapeName(out: []u8, name: []const u8) Error![]const u8",
       "docs": "Escape an unquoted SASL name for `n=` or `a=`: `=` becomes `=3D` and `,`\nbecomes `=2C`. An embedded NUL is rejected.\n",
       "file": "src/message.zig",
-      "line": 522
+      "line": 526
     },
     {
       "name": "unescapeName",
@@ -1418,7 +1495,7 @@
       "signature": "pub fn unescapeName(out: []u8, encoded: []const u8) Error![]const u8",
       "docs": "Decode a SASL name from `n=` or `a=`. Any `=` not followed by `2C` or `3D`\nis rejected.\n",
       "file": "src/message.zig",
-      "line": 530
+      "line": 534
     },
     {
       "name": "channelBindingValue",
@@ -1429,7 +1506,7 @@
       "signature": "pub fn channelBindingValue(\n    out: []u8,\n    gs2_header: []const u8,\n    cbind_data: []const u8,\n) Error![]const u8",
       "docs": "Encode `gs2_header ++ cbind_data` for the client-final `c=` attribute.\n`cbind_data` is empty for `n` and `y`, and non-empty for `p`.\n",
       "file": "src/message.zig",
-      "line": 556
+      "line": 560
     },
     {
       "name": "isValidChannelBindingName",
@@ -1440,7 +1517,7 @@
       "signature": "pub fn isValidChannelBindingName(name: []const u8) bool",
       "docs": "True when `name` is a valid GS2 channel-binding type name.\n",
       "file": "src/message.zig",
-      "line": 577
+      "line": 581
     },
     {
       "name": "isValidNonce",
@@ -1451,7 +1528,7 @@
       "signature": "pub fn isValidNonce(value: []const u8) bool",
       "docs": "True when `value` is a non-empty printable ASCII nonce without a comma.\n",
       "file": "src/message.zig",
-      "line": 582
+      "line": 586
     },
     {
       "name": "Pbkdf2",
@@ -1624,7 +1701,7 @@
       "kind": "enum",
       "depth": 1,
       "parent": "Server",
-      "signature": "pub const Mechanism = enum",
+      "signature": "pub const Mechanism = enum(u1)",
       "docs": "The SASL mechanism selected for this exchange.\n",
       "file": "src/Server.zig",
       "line": 46
@@ -1740,83 +1817,6 @@
       "line": 79
     },
     {
-      "name": "secret",
-      "fqn": "Server.secret",
-      "kind": "field",
-      "depth": 1,
-      "parent": "Server",
-      "signature": "secret: StoredSecret",
-      "docs": "",
-      "file": "src/Server.zig",
-      "line": 84
-    },
-    {
-      "name": "mechanism",
-      "fqn": "Server.mechanism",
-      "kind": "field",
-      "depth": 1,
-      "parent": "Server",
-      "signature": "mechanism: Mechanism",
-      "docs": "",
-      "file": "src/Server.zig",
-      "line": 85
-    },
-    {
-      "name": "allow_empty_username",
-      "fqn": "Server.allow_empty_username",
-      "kind": "field",
-      "depth": 1,
-      "parent": "Server",
-      "signature": "allow_empty_username: bool",
-      "docs": "",
-      "file": "src/Server.zig",
-      "line": 86
-    },
-    {
-      "name": "binding_name",
-      "fqn": "Server.binding_name",
-      "kind": "field",
-      "depth": 1,
-      "parent": "Server",
-      "signature": "binding_name: buffer.Array(u8, max_message)",
-      "docs": "",
-      "file": "src/Server.zig",
-      "line": 87
-    },
-    {
-      "name": "binding_data",
-      "fqn": "Server.binding_data",
-      "kind": "field",
-      "depth": 1,
-      "parent": "Server",
-      "signature": "binding_data: buffer.Array(u8, Message.max_channel_binding_data)",
-      "docs": "",
-      "file": "src/Server.zig",
-      "line": 88
-    },
-    {
-      "name": "server_nonce",
-      "fqn": "Server.server_nonce",
-      "kind": "field",
-      "depth": 1,
-      "parent": "Server",
-      "signature": "server_nonce: buffer.Array(u8, max_message)",
-      "docs": "",
-      "file": "src/Server.zig",
-      "line": 89
-    },
-    {
-      "name": "nonce",
-      "fqn": "Server.nonce",
-      "kind": "field",
-      "depth": 1,
-      "parent": "Server",
-      "signature": "nonce: buffer.Array(u8, max_message)",
-      "docs": "",
-      "file": "src/Server.zig",
-      "line": 90
-    },
-    {
       "name": "client_first",
       "fqn": "Server.client_first",
       "kind": "field",
@@ -1825,40 +1825,29 @@
       "signature": "client_first: buffer.Array(u8, max_message)",
       "docs": "",
       "file": "src/Server.zig",
-      "line": 91
+      "line": 118
     },
     {
-      "name": "server_first",
-      "fqn": "Server.server_first",
+      "name": "binding",
+      "fqn": "Server.binding",
       "kind": "field",
       "depth": 1,
       "parent": "Server",
-      "signature": "server_first: buffer.Array(u8, max_message)",
+      "signature": "binding: BindingSlot",
       "docs": "",
       "file": "src/Server.zig",
-      "line": 92
+      "line": 119
     },
     {
-      "name": "client_binding",
-      "fqn": "Server.client_binding",
+      "name": "exchange",
+      "fqn": "Server.exchange",
       "kind": "field",
       "depth": 1,
       "parent": "Server",
-      "signature": "client_binding: buffer.Array(u8, max_message)",
+      "signature": "exchange: ExchangeSlot",
       "docs": "",
       "file": "src/Server.zig",
-      "line": 93
-    },
-    {
-      "name": "server_final",
-      "fqn": "Server.server_final",
-      "kind": "field",
-      "depth": 1,
-      "parent": "Server",
-      "signature": "server_final: buffer.Array(u8, Message.server_final_length)",
-      "docs": "",
-      "file": "src/Server.zig",
-      "line": 94
+      "line": 120
     },
     {
       "name": "gs2_header_len",
@@ -1869,7 +1858,7 @@
       "signature": "gs2_header_len: u16",
       "docs": "",
       "file": "src/Server.zig",
-      "line": 95
+      "line": 121
     },
     {
       "name": "client_nonce",
@@ -1880,7 +1869,7 @@
       "signature": "client_nonce: Span",
       "docs": "",
       "file": "src/Server.zig",
-      "line": 96
+      "line": 122
     },
     {
       "name": "username_span",
@@ -1891,7 +1880,7 @@
       "signature": "username_span: Span",
       "docs": "",
       "file": "src/Server.zig",
-      "line": 97
+      "line": 123
     },
     {
       "name": "authzid_span",
@@ -1902,7 +1891,7 @@
       "signature": "authzid_span: Span",
       "docs": "",
       "file": "src/Server.zig",
-      "line": 98
+      "line": 124
     },
     {
       "name": "phase",
@@ -1913,7 +1902,7 @@
       "signature": "phase: Phase",
       "docs": "",
       "file": "src/Server.zig",
-      "line": 99
+      "line": 125
     },
     {
       "name": "init",
@@ -1924,7 +1913,7 @@
       "signature": "pub fn init(options: Options) Error!Server",
       "docs": "Prepare a server exchange with a server nonce suffix and configuration.\n",
       "file": "src/Server.zig",
-      "line": 102
+      "line": 128
     },
     {
       "name": "acceptClientFirst",
@@ -1935,7 +1924,7 @@
       "signature": "pub fn acceptClientFirst(self: *Server, client_first: []const u8) Error!void",
       "docs": "Parse `client_first`, validate the GS2 channel binding against the selected\nmechanism, and expose the identities for lookup.\n",
       "file": "src/Server.zig",
-      "line": 142
+      "line": 165
     },
     {
       "name": "username",
@@ -1946,7 +1935,7 @@
       "signature": "pub fn username(self: *const Server) []const u8",
       "docs": "The escaped authentication identity from the client-first message, valid\nafter `acceptClientFirst`. Decode it with `message.unescapeName`.\n",
       "file": "src/Server.zig",
-      "line": 191
+      "line": 218
     },
     {
       "name": "authzid",
@@ -1957,7 +1946,7 @@
       "signature": "pub fn authzid(self: *const Server) ?[]const u8",
       "docs": "The escaped authorization identity from the client-first message, or null\nwhen omitted. Valid after `acceptClientFirst`. Decode it with\n`message.unescapeName`; the caller must authorize it.\n",
       "file": "src/Server.zig",
-      "line": 199
+      "line": 227
     },
     {
       "name": "serverFirst",
@@ -1968,7 +1957,7 @@
       "signature": "pub fn serverFirst(self: *Server, secret: StoredSecret) Error![]const u8",
       "docs": "Build the server-first-message from the accepted client-first message and\n`secret`. Valid after `acceptClientFirst`.\n",
       "file": "src/Server.zig",
-      "line": 207
+      "line": 236
     },
     {
       "name": "verifyClientFinal",
@@ -1979,7 +1968,7 @@
       "signature": "pub fn verifyClientFinal(self: *Server, client_final: []const u8) Error!Verified",
       "docs": "Verify a client-final-message and return the server-final-message and the\nrecovered ClientKey.\n\nA wrong channel-binding value, nonce, or proof returns a specific error.\nAny failure ends the exchange; a later call returns `error.InvalidState`.\n",
       "file": "src/Server.zig",
-      "line": 238
+      "line": 276
     },
     {
       "name": "clear",
@@ -1990,7 +1979,7 @@
       "signature": "pub fn clear(self: *Server) void",
       "docs": "Wipe the stored secret, binding data, and buffered messages.\n",
       "file": "src/Server.zig",
-      "line": 283
+      "line": 332
     },
     {
       "name": "errorValue",
@@ -2001,7 +1990,7 @@
       "signature": "pub fn errorValue(err: anyerror) []const u8",
       "docs": "The RFC 5802 `server-error-value` for an error this exchange can return.\n",
       "file": "src/Server.zig",
-      "line": 288
+      "line": 337
     },
     {
       "name": "StoredSecret",

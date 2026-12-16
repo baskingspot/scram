@@ -199,6 +199,37 @@ test "client accepts a server-first extension in the auth message" {
     try client.verifyServerFinal(server_final);
 }
 
+test "borrowed client and server round-trip with channel binding and authzid" {
+    const binding_data: [32]u8 = @splat(0x42);
+    const binding: message.Binding = .{
+        .name = "tls-server-end-point",
+        .data = &binding_data,
+    };
+    const secret = try StoredSecret.fromPassword("pencil", "salt", 16);
+
+    var cf_buf: [128]u8 = undefined;
+    var client: Client.Borrowed = try .init(&cf_buf, .{
+        .username = "user",
+        .authzid = "admin",
+        .nonce = "client-nonce",
+        .channel_binding = .{ .used = binding },
+    });
+    defer client.clear();
+    var server: Server = try .init(.{
+        .nonce = "server-nonce",
+        .channel_binding = binding,
+        .mechanism = .plus,
+    });
+    defer server.clear();
+
+    try server.acceptClientFirst(client.initialResponse());
+    const server_first = try server.serverFirst(secret);
+    var final_buf: [256]u8 = undefined;
+    const client_final = try client.finalResponse(&final_buf, server_first, "pencil");
+    const verified = try server.verifyClientFinal(client_final);
+    try client.verifyServerFinal(verified.server_final);
+}
+
 test "clear wipes Client, Server, and StoredSecret memory" {
     var secret = try StoredSecret.fromPassword("pencil", "salt", 16);
     var client: Client = try .init(.{ .username = "user", .nonce = "client" });

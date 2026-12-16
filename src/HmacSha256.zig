@@ -11,6 +11,7 @@ const std = @import("std");
 const crypto = std.crypto;
 const StdHmacSha256 = crypto.auth.hmac.sha2.HmacSha256;
 const Sha256 = crypto.hash.sha2.Sha256;
+const assert = std.debug.assert;
 const mem = std.mem;
 const testing = std.testing;
 
@@ -22,13 +23,17 @@ pub const mac_length = Sha256.digest_length;
 const HmacSha256 = @This();
 /// A MAC result.
 pub const Mac = [mac_length]u8;
+/// SHA-256 chaining state after absorbing one full 64-byte key-pad block.
+/// Plain `[8]u32` (32 bytes, align 4) avoids carrying `Sha256`'s empty 64-byte
+/// streaming buffer and 16-byte alignment into caller structs.
+pub const Midstate = [8]u32;
 
-/// SHA-256 state after the inner key-pad block.
-inner: Sha256,
-/// SHA-256 state after the outer key-pad block.
-outer: Sha256,
+/// SHA-256 midstate after the inner key-pad block.
+inner: Midstate,
+/// SHA-256 midstate after the outer key-pad block.
+outer: Midstate,
 
-/// Expand `key` into the inner and outer pad states.
+/// Expand `key` into the inner and outer pad midstates.
 pub fn init(key: []const u8) HmacSha256 {
     var storage: [block_length * 2]u8 = undefined;
     defer crypto.secureZero(u8, &storage);
@@ -44,18 +49,36 @@ pub fn init(key: []const u8) HmacSha256 {
     }
 
     var inner: Sha256 = .init(.{});
+    defer crypto.secureZero(u8, mem.asBytes(&inner));
     for (block, 0..) |byte, i| pad[i] = byte ^ 0x36;
     inner.update(pad);
+    assert(inner.buf_len == 0);
+    assert(inner.total_len == block_length);
+
     var outer: Sha256 = .init(.{});
+    defer crypto.secureZero(u8, mem.asBytes(&outer));
     for (block, 0..) |byte, i| pad[i] = byte ^ 0x5c;
     outer.update(pad);
+    assert(outer.buf_len == 0);
+    assert(outer.total_len == block_length);
 
-    return .{ .inner = inner, .outer = outer };
+    return .{ .inner = inner.s, .outer = outer.s };
+}
+
+/// Reconstruct a `Sha256` streaming context positioned right after one 64-byte
+/// key-pad block.
+pub inline fn sha256FromMidstate(state: Midstate) Sha256 {
+    return .{
+        .s = state,
+        .buf = undefined,
+        .buf_len = 0,
+        .total_len = block_length,
+    };
 }
 
 /// Compute HMAC-SHA256 over `msg` into `out`.
 pub fn mac(self: *const HmacSha256, msg: []const u8, out: *Mac) void {
-    var inner = self.inner;
+    var inner = sha256FromMidstate(self.inner);
     inner.update(msg);
     self.finish(&inner, out);
 }
@@ -65,7 +88,7 @@ pub fn mac(self: *const HmacSha256, msg: []const u8, out: *Mac) void {
 /// PBKDF2's first iteration is HMAC(password, salt || INT(1)); this avoids a
 /// temporary salt-plus-counter buffer.
 pub fn mac2(self: *const HmacSha256, a: []const u8, b: []const u8, out: *Mac) void {
-    var inner = self.inner;
+    var inner = sha256FromMidstate(self.inner);
     inner.update(a);
     inner.update(b);
     self.finish(&inner, out);
@@ -73,7 +96,7 @@ pub fn mac2(self: *const HmacSha256, a: []const u8, b: []const u8, out: *Mac) vo
 
 /// Compute HMAC-SHA256 over the concatenation of `parts`.
 pub fn macSlices(self: *const HmacSha256, parts: []const []const u8, out: *Mac) void {
-    var inner = self.inner;
+    var inner = sha256FromMidstate(self.inner);
     for (parts) |part| inner.update(part);
     self.finish(&inner, out);
 }
@@ -98,12 +121,14 @@ pub fn clear(self: *HmacSha256) void {
 }
 
 fn finish(self: *const HmacSha256, inner: *Sha256, out: *Mac) void {
+    defer crypto.secureZero(u8, mem.asBytes(inner));
     var digest: Mac = undefined;
+    defer crypto.secureZero(u8, &digest);
     inner.final(&digest);
-    var outer = self.outer;
+    var outer = sha256FromMidstate(self.outer);
+    defer crypto.secureZero(u8, mem.asBytes(&outer));
     outer.update(&digest);
     outer.final(out);
-    crypto.secureZero(u8, &digest);
 }
 
 test "matches std HMAC-SHA256 across key lengths and message sizes" {

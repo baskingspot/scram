@@ -10,6 +10,9 @@ All notable changes to scram are recorded here. The format follows
 - `Client`: the client half of a SCRAM-SHA-256 exchange, with blocking and
   incremental PBKDF2 derivation, channel binding, and server verification.
   `verifyServerFinal` reports a server `e=` error as `error.ServerError`.
+  `Client.Borrowed` runs the same state machine over caller-owned message
+  buffers (200 bytes, align 8), with `finalResponseLen()` for exact output
+  sizing and non-destructive `NoSpaceLeft` retries on `finishFinalResponse`.
 - `Server`: the server half. `acceptClientFirst` exposes `username()` and
   `authzid()` before lookup, `serverFirst` takes the `StoredSecret`, and
   `verifyClientFinal` returns the server-final message and recovered ClientKey.
@@ -21,18 +24,19 @@ All notable changes to scram are recorded here. The format follows
   `error.ExtensionsNotSupported`. `parseClientFirstWith`, `parseServerFirstWith`,
   `parseClientFinalWith`, and `parseServerFinalWith` accept
   `.{ .validation = .trusted }` to skip syntax checks for trusted input.
+  `max_channel_binding_name` caps GS2 channel-binding type names at 128 bytes.
 - `kdf` and `Pbkdf2`: Hi(), the SCRAM signature formulas, and a resumable
-  PBKDF2-HMAC-SHA256 state machine. `Pbkdf2.step(n)` performs at most `n`
-  iterations and exposes `done()` and `remaining()`. `Pbkdf2` and `kdf.hi`
-  precompute HMAC-SHA256 key pads once, so 4096 iterations take about 310 us
-  on Neoverse-V3. Empty usernames require `allow_empty_username`, and
-  `Client.Options.username` is required.
+  PBKDF2-HMAC-SHA256 state machine (136 bytes, align 4). `Pbkdf2.step(n)`
+  performs at most `n` iterations and exposes `done()` and `remaining()`.
+  `Pbkdf2` and `kdf.hi` precompute HMAC-SHA256 key-pad midstates once, so 4096
+  iterations take about 254 us on Neoverse-V3. Empty usernames require
+  `allow_empty_username`, and `Client.Options.username` is required.
 - `StoredSecret`: holds salt, iteration count, StoredKey, and ServerKey, built
   from raw keys with `fromKeys` or a password with `fromPassword`. `parse` and
   `format` handle the PostgreSQL `SCRAM-SHA-256$...` verifier string.
-- `Client.clear`, `Server.clear`, and `StoredSecret.clear` wipe buffered
-  secrets and key material; `Client.Error` and `Server.Error` expose explicit
-  error sets.
+- `Client.clear`, `Client.Borrowed.clear`, `Server.clear`, and
+  `StoredSecret.clear` wipe buffered secrets and key material; `Client.Error`
+  and `Server.Error` expose explicit error sets.
 - `message.buildAuthMessage`, `message.buildClientFinalWithoutProof`,
   `message.appendClientProof`, `message.server_final_length`, `kdf.AuthMessage`,
   `kdf.clientSignatureParts`, and `kdf.serverSignatureParts` for zero-copy
