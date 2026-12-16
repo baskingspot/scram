@@ -5,6 +5,12 @@ All notable changes to scram are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `codec.appendIterations` writes decimal counts directly into the target
+  buffer, and iteration parsing and formatting take a fast path for common
+  SCRAM counts such as 4096 and 15000.
+
 ## [0.1.0] - 2026-12-16
 
 ### Added
