@@ -33,7 +33,7 @@ test "client and server round-trip with channel binding and authzid" {
         .mechanism = .plus,
     });
 
-    const client_first = client.initialResponse();
+    const client_first = try client.initialResponse();
     try testing.expectEqualStrings(
         "p=tls-server-end-point,a=admin,n=user,r=client-nonce",
         client_first,
@@ -59,7 +59,7 @@ test "server accepts n when it supports channel binding" {
         .nonce = "server",
         .channel_binding = .{ .name = "tls-server-end-point", .data = &binding_data },
     });
-    try server.acceptClientFirst(client.initialResponse());
+    try server.acceptClientFirst(try client.initialResponse());
     const server_first = try server.serverFirst(secret);
     const client_final = try client.finalResponse(server_first, "pencil");
     const verified = try server.verifyClientFinal(client_final);
@@ -76,7 +76,7 @@ test "server accepts y when it does not support channel binding" {
     var server: Server = try .init(.{
         .nonce = "server",
     });
-    try server.acceptClientFirst(client.initialResponse());
+    try server.acceptClientFirst(try client.initialResponse());
     const server_first = try server.serverFirst(secret);
     const client_final = try client.finalResponse(server_first, "pencil");
     const verified = try server.verifyClientFinal(client_final);
@@ -100,7 +100,7 @@ test "server rejects a client-final with a different channel binding" {
         .channel_binding = binding,
         .mechanism = .plus,
     });
-    try server.acceptClientFirst(client.initialResponse());
+    try server.acceptClientFirst(try client.initialResponse());
     const server_first = try server.serverFirst(secret);
     const client_final = try client.finalResponse(server_first, "pencil");
     var tampered: [256]u8 = undefined;
@@ -126,7 +126,7 @@ test "server accepts a client-final extension in the auth message" {
         .nonce = "client",
     });
     var server: Server = try .init(.{ .nonce = "server" });
-    const client_first = client.initialResponse();
+    const client_first = try client.initialResponse();
     try server.acceptClientFirst(client_first);
     const server_first = try server.serverFirst(secret);
 
@@ -169,7 +169,7 @@ test "client accepts a server-first extension in the auth message" {
         .username = "user",
         .nonce = "client",
     });
-    const client_first = client.initialResponse();
+    const client_first = try client.initialResponse();
     const final = try client.finalResponse(server_first, "pencil");
 
     const without_proof = "c=biws,r=clientserver";
@@ -222,7 +222,7 @@ test "borrowed client and server round-trip with channel binding and authzid" {
     });
     defer server.clear();
 
-    try server.acceptClientFirst(client.initialResponse());
+    try server.acceptClientFirst(try client.initialResponse());
     const server_first = try server.serverFirst(secret);
     var final_buf: [256]u8 = undefined;
     const client_final = try client.finalResponse(&final_buf, server_first, "pencil");
@@ -234,7 +234,7 @@ test "clear wipes Client, Server, and StoredSecret memory" {
     var secret = try StoredSecret.fromPassword("pencil", "salt", 16);
     var client: Client = try .init(.{ .username = "user", .nonce = "client" });
     var server: Server = try .init(.{ .nonce = "server" });
-    try server.acceptClientFirst(client.initialResponse());
+    try server.acceptClientFirst(try client.initialResponse());
     const sf = try server.serverFirst(secret);
     try client.beginFinalResponse(sf, "pencil");
 
@@ -254,7 +254,7 @@ test "escaped username round-trips through the exchange" {
         .nonce = "client",
     });
     var server: Server = try .init(.{ .nonce = "server" });
-    try server.acceptClientFirst(client.initialResponse());
+    try server.acceptClientFirst(try client.initialResponse());
     try testing.expectEqualStrings("a=2Cb=3Dc", server.username());
     var name_buf: [32]u8 = undefined;
     try testing.expectEqualStrings(

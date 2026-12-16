@@ -8,7 +8,6 @@
 const std = @import("std");
 const crypto = std.crypto;
 const assert = std.debug.assert;
-const math = std.math;
 const mem = std.mem;
 const testing = std.testing;
 
@@ -39,6 +38,16 @@ pub const Error = Message.Error || error{
 /// maximum, and a hostile server can send a large count to pin a core in
 /// PBKDF2. 2^20 is 256 times PostgreSQL's default of 4096.
 pub const max_iterations: u32 = 1 << 20;
+
+/// The current exchange phase reported by `Client.phase` and
+/// `Client.Borrowed.phase`.
+pub const Phase = enum {
+    cleared,
+    initial,
+    deriving,
+    derived,
+    final_ready,
+};
 
 /// Client construction options.
 // ast-grep-ignore: public-struct-field-default -- options bag: callers set only the knobs they use
@@ -121,9 +130,23 @@ pub fn init(options: Options) Error!Client {
     };
 }
 
-/// The client-first-message bytes to send to the server.
-pub fn initialResponse(self: *const Client) []const u8 {
-    assert(self.state != .cleared);
+/// The current exchange phase.
+pub fn phase(self: *const Client) Phase {
+    return switch (self.state) {
+        .cleared => .cleared,
+        .initial => .initial,
+        .active => |active| switch (active.crypto) {
+            .deriving => .deriving,
+            .derived => .derived,
+        },
+        .final_ready => .final_ready,
+    };
+}
+
+/// The client-first-message bytes to send to the server. Returns
+/// `error.InvalidState` after `clear`.
+pub fn initialResponse(self: *const Client) Error![]const u8 {
+    if (self.state == .cleared) return error.InvalidState;
     return self.client_first.constSlice();
 }
 
@@ -139,7 +162,7 @@ pub fn finalResponse(
 ) Error![]const u8 {
     try self.beginFinalResponse(server_first, password);
     const rounds = self.state.active.crypto.deriving.rounds;
-    assert(self.step(rounds));
+    if (!try self.step(rounds)) return error.InvalidState;
     return self.finishFinalResponse();
 }
 
@@ -181,10 +204,12 @@ pub fn beginFinalResponse(
 
 /// Run up to `iterations` PBKDF2 steps. Returns true when derivation is done;
 /// call `finishFinalResponse` after that. A count of zero performs no work
-/// and reports whether the derivation is already complete.
-pub fn step(self: *Client, iterations: u32) bool {
-    assert(self.state == .active);
-    assert(self.state.active.crypto == .deriving);
+/// and reports whether the derivation is already complete. Returns
+/// `error.InvalidState` unless the client is in the deriving phase.
+pub fn step(self: *Client, iterations: u32) Error!bool {
+    if (self.state != .active or self.state.active.crypto != .deriving) {
+        return error.InvalidState;
+    }
     const active = &self.state.active;
     const done = active.crypto.deriving.step(iterations);
     if (done) {
@@ -251,6 +276,16 @@ pub fn clear(self: *Client) void {
 /// - the `server_first` slice passed to `beginFinalResponse` alive until
 ///   `finishFinalResponse` returns.
 ///
+/// Buffers must also stay at a stable address. Moving the `Borrowed` value
+/// itself is safe, but moving the storage it points into is not. If the client
+/// and its buffers live in one struct, initialize that struct in place and do
+/// not move it afterward, or keep the buffers at a fixed address.
+///
+/// Messages are capped at `message.max_message` bytes, the same as `Client`.
+/// `phase()` reports the current state; `initialResponse`, `step`,
+/// `finalResponseLen`, `finishFinalResponse`, and `verifyServerFinal` return
+/// `error.InvalidState` when called out of order.
+///
 /// Once `finishFinalResponse` returns, only the 32-byte expected server
 /// signature remains live for `verifyServerFinal`.
 pub const Borrowed = struct {
@@ -286,6 +321,7 @@ pub const Borrowed = struct {
     /// Start an exchange and write the client-first message into
     /// `client_first_buf`. The caller must keep the written prefix alive (and
     /// any channel-binding data slice) until `finishFinalResponse` returns.
+    /// The built message is limited to `message.max_message` bytes.
     pub fn init(client_first_buf: []u8, options: Options) Error!Borrowed {
         const built = try Message.buildClientFirst(client_first_buf, .{
             .username = options.username,
@@ -294,8 +330,7 @@ pub const Borrowed = struct {
             .authzid = options.authzid,
             .channel_binding = options.channel_binding,
         });
-        if (built.message.len > math.maxInt(u16)) return error.NoSpaceLeft;
-        if (built.gs2_header.len > max_message) return error.NoSpaceLeft;
+        if (built.message.len > max_message) return error.NoSpaceLeft;
 
         const binding_data: []const u8 = switch (options.channel_binding) {
             .used => |binding| binding.data,
@@ -315,14 +350,26 @@ pub const Borrowed = struct {
         };
     }
 
+    /// The current exchange phase.
+    pub fn phase(self: *const Borrowed) Phase {
+        return switch (self.state) {
+            .cleared => .cleared,
+            .initial => .initial,
+            .deriving => .deriving,
+            .derived => .derived,
+            .final_ready => .final_ready,
+        };
+    }
+
     /// The client-first-message slice written into `client_first_buf`. Valid
-    /// until `finishFinalResponse`.
-    pub fn initialResponse(self: *const Borrowed) []const u8 {
+    /// until `finishFinalResponse`; returns `error.InvalidState` after
+    /// `finishFinalResponse` or `clear`.
+    pub fn initialResponse(self: *const Borrowed) Error![]const u8 {
         return switch (self.state) {
             .initial => |s| s.client_first,
             .deriving => |s| s.client_first,
             .derived => |s| s.client_first,
-            .cleared, .final_ready => unreachable,
+            .cleared, .final_ready => return error.InvalidState,
         };
     }
 
@@ -336,7 +383,7 @@ pub const Borrowed = struct {
     ) Error![]const u8 {
         try self.beginFinalResponse(server_first, password);
         const rounds = self.state.deriving.pbkdf2.rounds;
-        assert(self.step(rounds));
+        if (!try self.step(rounds)) return error.InvalidState;
         return self.finishFinalResponse(out);
     }
 
@@ -345,18 +392,29 @@ pub const Borrowed = struct {
     ///
     /// The caller must keep `server_first` alive until `finishFinalResponse`
     /// returns. `password` is expanded into keyed HMAC state here and may be
-    /// wiped immediately after this returns.
+    /// wiped immediately after this returns. `server_first` is limited to
+    /// `message.max_message` bytes, and returns `error.NoSpaceLeft` if the
+    /// resulting client-final message would exceed that limit.
     pub fn beginFinalResponse(
         self: *Borrowed,
         server_first: []const u8,
         password: []const u8,
     ) Error!void {
         if (self.state != .initial) return error.InvalidState;
-        if (server_first.len > math.maxInt(u16)) return error.NoSpaceLeft;
+        if (server_first.len > max_message) return error.NoSpaceLeft;
 
         const init_state = self.state.initial;
         const client_nonce = init_state.client_nonce.slice(init_state.client_first);
         const started = try startDerivation(client_nonce, server_first, password);
+        if (finalResponseLenFor(
+            init_state.gs2_header_len,
+            init_state.binding_data.len,
+            started.server_nonce.len,
+        ) > max_message) {
+            var pbkdf2 = started.pbkdf2;
+            pbkdf2.clear();
+            return error.NoSpaceLeft;
+        }
 
         self.state = .{ .deriving = .{
             .pbkdf2 = started.pbkdf2,
@@ -370,9 +428,10 @@ pub const Borrowed = struct {
 
     /// Run up to `iterations` PBKDF2 steps. Returns true when derivation is
     /// done; call `finishFinalResponse` after that. A count of zero performs
-    /// no work and reports whether the derivation is already complete.
-    pub fn step(self: *Borrowed, iterations: u32) bool {
-        assert(self.state == .deriving);
+    /// no work and reports whether the derivation is already complete. Returns
+    /// `error.InvalidState` unless the client is in the deriving phase.
+    pub fn step(self: *Borrowed, iterations: u32) Error!bool {
+        if (self.state != .deriving) return error.InvalidState;
         const d = &self.state.deriving;
         const done = d.pbkdf2.step(iterations);
         if (done) {
@@ -397,8 +456,8 @@ pub const Borrowed = struct {
 
     /// Exact byte length of the client-final-message that `finishFinalResponse`
     /// will write. Valid after `beginFinalResponse` and before
-    /// `finishFinalResponse`.
-    pub fn finalResponseLen(self: *const Borrowed) usize {
+    /// `finishFinalResponse`; returns `error.InvalidState` in other phases.
+    pub fn finalResponseLen(self: *const Borrowed) Error!usize {
         return switch (self.state) {
             .deriving => |s| finalResponseLenFor(
                 s.gs2_header_len,
@@ -410,7 +469,7 @@ pub const Borrowed = struct {
                 s.binding_data.len,
                 s.server_nonce.len,
             ),
-            .cleared, .initial, .final_ready => unreachable,
+            .cleared, .initial, .final_ready => return error.InvalidState,
         };
     }
 
@@ -422,7 +481,7 @@ pub const Borrowed = struct {
     /// may retry with a larger buffer.
     pub fn finishFinalResponse(self: *Borrowed, out: []u8) Error![]const u8 {
         if (self.state != .derived) return error.InvalidState;
-        if (out.len < self.finalResponseLen()) return error.NoSpaceLeft;
+        if (out.len < try self.finalResponseLen()) return error.NoSpaceLeft;
 
         const d = &self.state.derived;
         var salted_password = d.salted_password;
@@ -558,7 +617,7 @@ test "RFC 7677 client exchange" {
         .nonce = test_vectors.client_nonce,
     });
     defer client.clear();
-    try testing.expectEqualStrings(test_vectors.client_first, client.initialResponse());
+    try testing.expectEqualStrings(test_vectors.client_first, try client.initialResponse());
     const final = try client.finalResponse(test_vectors.server_first, test_vectors.password);
     try testing.expectEqualStrings(test_vectors.client_final, final);
     try client.verifyServerFinal(test_vectors.server_final);
@@ -577,7 +636,7 @@ test "incremental client exchange matches the RFC 7677 vector" {
     defer client.clear();
     try client.beginFinalResponse(test_vectors.server_first, test_vectors.password);
     var done = false;
-    while (!done) done = client.step(64);
+    while (!done) done = try client.step(64);
     try testing.expectEqualStrings(test_vectors.client_final, try client.finishFinalResponse());
     try client.verifyServerFinal(test_vectors.server_final);
 }
@@ -589,7 +648,7 @@ test "borrowed client exchange matches RFC 7677 blocking and incremental" {
         .nonce = test_vectors.client_nonce,
     });
     defer client.clear();
-    try testing.expectEqualStrings(test_vectors.client_first, client.initialResponse());
+    try testing.expectEqualStrings(test_vectors.client_first, try client.initialResponse());
 
     var final_buf: [128]u8 = undefined;
     const final = try client.finalResponse(
@@ -608,8 +667,8 @@ test "borrowed client exchange matches RFC 7677 blocking and incremental" {
     });
     defer inc.clear();
     try inc.beginFinalResponse(test_vectors.server_first, test_vectors.password);
-    try testing.expectEqual(test_vectors.client_final.len, inc.finalResponseLen());
-    while (!inc.step(64)) {}
+    try testing.expectEqual(test_vectors.client_final.len, try inc.finalResponseLen());
+    while (!(try inc.step(64))) {}
 
     var small: [16]u8 = undefined;
     try testing.expectError(error.NoSpaceLeft, inc.finishFinalResponse(&small));
@@ -655,7 +714,7 @@ test "client bounds server iteration counts" {
     );
     var client2: Client = try .init(.{ .username = "user", .nonce = "nonce" });
     try client2.beginFinalResponse("r=nonceserver,s=c2FsdA==,i=1048576", "pencil");
-    try testing.expect(!client2.step(0));
+    try testing.expect(!(try client2.step(0)));
 }
 
 test "client rejects a server nonce that cannot fit the client-final message" {
@@ -671,6 +730,105 @@ test "client rejects a server nonce that cannot fit the client-final message" {
         error.NoSpaceLeft,
         client.beginFinalResponse(&server_first_buf, "pencil"),
     );
+}
+
+test "client exposes phase and rejects out-of-order calls" {
+    var client: Client = try .init(.{
+        .username = test_vectors.username,
+        .nonce = test_vectors.client_nonce,
+    });
+    defer client.clear();
+    try testing.expectEqual(Phase.initial, client.phase());
+    try testing.expectEqualStrings(test_vectors.client_first, try client.initialResponse());
+    try testing.expectError(error.InvalidState, client.step(0));
+    try testing.expectError(error.InvalidState, client.finishFinalResponse());
+    try testing.expectError(
+        error.InvalidState,
+        client.verifyServerFinal(test_vectors.server_final),
+    );
+
+    try client.beginFinalResponse(test_vectors.server_first, test_vectors.password);
+    try testing.expectEqual(Phase.deriving, client.phase());
+    while (!(try client.step(64))) {}
+    try testing.expectEqual(Phase.derived, client.phase());
+    try testing.expectError(error.InvalidState, client.step(0));
+    const final = try client.finishFinalResponse();
+    try testing.expectEqualStrings(test_vectors.client_final, final);
+    try testing.expectEqual(Phase.final_ready, client.phase());
+    try testing.expectError(error.InvalidState, client.step(0));
+    try client.verifyServerFinal(test_vectors.server_final);
+
+    client.clear();
+    try testing.expectEqual(Phase.cleared, client.phase());
+    try testing.expectError(error.InvalidState, client.initialResponse());
+    try testing.expectError(error.InvalidState, client.step(0));
+}
+
+test "borrowed client bounds messages to max_message" {
+    var cf_buf: [1024]u8 = undefined;
+    const long_name: [510]u8 = @splat('a');
+    try testing.expectError(
+        error.NoSpaceLeft,
+        Borrowed.init(&cf_buf, .{ .username = &long_name, .nonce = "n" }),
+    );
+
+    var small_cf: [64]u8 = undefined;
+    var client: Borrowed = try .init(&small_cf, .{ .username = "user", .nonce = "nonce" });
+    defer client.clear();
+
+    var big_server_first: [max_message + 1]u8 = undefined;
+    @memset(&big_server_first, 'a');
+    try testing.expectError(
+        error.NoSpaceLeft,
+        client.beginFinalResponse(&big_server_first, "pencil"),
+    );
+
+    var server_first_buf: [max_message]u8 = undefined;
+    const suffix = ",s=c2FsdA==,i=4096";
+    const nonce_len = max_message - "r=".len - suffix.len;
+    @memcpy(server_first_buf[0..2], "r=");
+    @memcpy(server_first_buf[2..7], "nonce");
+    @memset(server_first_buf[7..][0 .. nonce_len - "nonce".len], 'A');
+    @memcpy(server_first_buf[2 + nonce_len ..][0..suffix.len], suffix);
+    try testing.expectError(
+        error.NoSpaceLeft,
+        client.beginFinalResponse(&server_first_buf, "pencil"),
+    );
+    try testing.expectEqual(Phase.initial, client.phase());
+}
+
+test "borrowed client exposes phase and rejects out-of-order calls" {
+    var cf_buf: [64]u8 = undefined;
+    var client: Borrowed = try .init(&cf_buf, .{
+        .username = test_vectors.username,
+        .nonce = test_vectors.client_nonce,
+    });
+    defer client.clear();
+    try testing.expectEqual(Phase.initial, client.phase());
+    try testing.expectError(error.InvalidState, client.step(0));
+    try testing.expectError(error.InvalidState, client.finalResponseLen());
+    var small: [16]u8 = undefined;
+    try testing.expectError(error.InvalidState, client.finishFinalResponse(&small));
+    try testing.expectError(
+        error.InvalidState,
+        client.verifyServerFinal(test_vectors.server_final),
+    );
+
+    try client.beginFinalResponse(test_vectors.server_first, test_vectors.password);
+    try testing.expectEqual(Phase.deriving, client.phase());
+    try testing.expectEqual(test_vectors.client_final.len, try client.finalResponseLen());
+    while (!(try client.step(64))) {}
+    try testing.expectEqual(Phase.derived, client.phase());
+    try testing.expectError(error.InvalidState, client.step(0));
+
+    var final_buf: [128]u8 = undefined;
+    const final = try client.finishFinalResponse(&final_buf);
+    try testing.expectEqualStrings(test_vectors.client_final, final);
+    try testing.expectEqual(Phase.final_ready, client.phase());
+    try testing.expectError(error.InvalidState, client.initialResponse());
+    try testing.expectError(error.InvalidState, client.finalResponseLen());
+    try testing.expectError(error.InvalidState, client.step(0));
+    try client.verifyServerFinal(test_vectors.server_final);
 }
 
 test "struct size and alignment budgets" {

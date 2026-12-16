@@ -52,7 +52,7 @@ var client: scram.Client = try .init(.{
     .username = "user",
     .nonce = client_nonce,
 });
-const client_first = client.initialResponse();
+const client_first = try client.initialResponse();
 // Send client_first to the server and read server_first.
 const client_final = try client.finalResponse(server_first, password);
 // Send client_final to the server and read server_final.
@@ -75,13 +75,33 @@ The blocking `finalResponse` runs every PBKDF2 iteration inline. An event loop c
 
 ```zig
 try client.beginFinalResponse(server_first, password);
-while (!client.step(512)) {
+while (!(try client.step(512))) {
     // Return to the event loop, then call step again.
 }
 const client_final = try client.finishFinalResponse();
 ```
 
-`Client.step(n)` performs at most `n` iterations and performs no work for `n == 0`. `beginFinalResponse` expands the password into keyed HMAC state, so the caller can release or wipe the password slice before stepping. The client accepts an iteration count up to `Client.max_iterations`, which is 2^20.
+`Client.step(n)` performs at most `n` iterations and performs no work for `n == 0`. `beginFinalResponse` expands the password into keyed HMAC state, so the caller can release or wipe the password slice before stepping. The client accepts an iteration count up to `Client.max_iterations`, which is 2^20. `Client.phase()` returns `.cleared`, `.initial`, `.deriving`, `.derived`, or `.final_ready`, and `Client.initialResponse` and `Client.step` return `error.InvalidState` when called in the wrong phase.
+
+## Borrowed storage
+
+`Client.Borrowed` runs the same exchange over caller-owned buffers. It writes client-first into a caller buffer and borrows the server-first input until `finishFinalResponse` returns. Messages are capped at `message.max_message` bytes (512), the same as `Client`. `finalResponseLen()` reports the exact client-final length, and `finishFinalResponse` returns `error.NoSpaceLeft` without clearing the derived key when the output buffer is short.
+
+The `client_first` buffer, channel-binding data, and `server_first` slice must stay alive and at a stable address until `finishFinalResponse` returns. Moving the `Borrowed` value is safe; moving the storage it points into is not. If the client and its buffers live in one struct, initialize that struct in place and do not move it afterward, or keep the buffers at a fixed address.
+
+`Borrowed.phase()` reports the exchange phase, and `initialResponse`, `step`, `finalResponseLen`, `finishFinalResponse`, and `verifyServerFinal` return `error.InvalidState` when called out of order.
+
+```zig
+var cf_buf: [128]u8 = undefined;
+var client: scram.Client.Borrowed = try .init(&cf_buf, .{
+    .username = "user",
+    .nonce = client_nonce,
+});
+try client.beginFinalResponse(server_first, password);
+while (!(try client.step(512))) {}
+var final_buf: [256]u8 = undefined;
+const client_final = try client.finishFinalResponse(&final_buf);
+```
 
 # Server
 

@@ -14,18 +14,18 @@ var client: scram.Client = try .init(.{
     .username = "user",
     .nonce = client_nonce,
 });
-const client_first = client.initialResponse();
+const client_first = try client.initialResponse();
 // Send client_first and read server_first.
 const client_final = try client.finalResponse(server_first, password);
 // Send client_final and read server_final.
 try client.verifyServerFinal(server_final);
 ```
 
-`finalResponse` runs every PBKDF2 iteration inline. For an event loop, call `Client.beginFinalResponse`, then `Client.step(n)` with the iteration budget for each tick, and `Client.finishFinalResponse` when it returns true. A server calls `Server.acceptClientFirst`, reads `username()` and `authzid()`, and passes the `StoredSecret` to `Server.serverFirst`.
+`finalResponse` runs every PBKDF2 iteration inline. For an event loop, call `Client.beginFinalResponse`, then `Client.step(n)` with the iteration budget for each tick, and `Client.finishFinalResponse` when it returns true. `Client.Borrowed` runs the same state machine over caller-owned buffers. `phase()` reports the exchange phase, and out-of-order calls return `error.InvalidState`. A server calls `Server.acceptClientFirst`, reads `username()` and `authzid()`, and passes the `StoredSecret` to `Server.serverFirst`.
 
 ## What is in it
 
-- [Client](https://baskingspot.dev/scram/#client): `Client` builds client-first, parses server-first, derives the proof with blocking or incremental PBKDF2, and verifies the server signature.
+- [Client](https://baskingspot.dev/scram/#client): `Client` and `Client.Borrowed` build client-first, parse server-first, derive the proof with blocking or incremental PBKDF2, and verify the server signature.
 - [Server](https://baskingspot.dev/scram/#server): `Server` accepts client-first before lookup, builds server-first from a `StoredSecret`, verifies the proof, and returns the recovered ClientKey.
 - [Messages](https://baskingspot.dev/scram/#messages): `message` parses and builds the four text messages, validates the RFC 5802 syntax, and handles SASL names and GS2 channel binding.
 - [Keys and PBKDF2](https://baskingspot.dev/scram/#keys-and-pbkdf2): `kdf` computes Hi() and the SCRAM signatures, and `Pbkdf2` runs the derivation in caller-sized ticks.

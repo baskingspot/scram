@@ -11,8 +11,11 @@ All notable changes to scram are recorded here. The format follows
   incremental PBKDF2 derivation, channel binding, and server verification.
   `verifyServerFinal` reports a server `e=` error as `error.ServerError`.
   `Client.Borrowed` runs the same state machine over caller-owned message
-  buffers (200 bytes, align 8), with `finalResponseLen()` for exact output
-  sizing and non-destructive `NoSpaceLeft` retries on `finishFinalResponse`.
+  buffers (200 bytes, align 8), caps messages at `message.max_message`, exposes
+  `phase()`, and returns `error.InvalidState` for out-of-order `initialResponse`,
+  `step`, and `finalResponseLen` calls. `finalResponseLen()` sizes the output
+  exactly and `finishFinalResponse` retries a short buffer without clearing the
+  derived key. Borrowed storage must stay at a stable address after `init`.
 - `Server`: the server half. `acceptClientFirst` exposes `username()` and
   `authzid()` before lookup, `serverFirst` takes the `StoredSecret`, and
   `verifyClientFinal` returns the server-final message and recovered ClientKey.

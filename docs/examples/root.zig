@@ -18,7 +18,7 @@ test "the client exchange" {
         .username = "user",
         .nonce = "rOprNGfwEbeRWgbNEkqO",
     });
-    try testing.expectEqualStrings(client_first, client.initialResponse());
+    try testing.expectEqualStrings(client_first, try client.initialResponse());
     const final = try client.finalResponse(server_first, "pencil");
     try testing.expectEqualStrings(client_final, final);
     try client.verifyServerFinal(server_final);
@@ -31,7 +31,7 @@ test "the client exchange in event-loop ticks" {
         .nonce = "rOprNGfwEbeRWgbNEkqO",
     });
     try client.beginFinalResponse(server_first, "pencil");
-    while (!client.step(64)) {}
+    while (!(try client.step(64))) {}
     try testing.expectEqualStrings(client_final, try client.finishFinalResponse());
     try client.verifyServerFinal(server_final);
     client.clear();
@@ -65,4 +65,27 @@ test "a stored secret in PostgreSQL form" {
     const secret = try scram.StoredSecret.parse(text);
     var out: [256]u8 = undefined;
     try testing.expectEqualStrings(text, try secret.format(&out));
+}
+
+test "the borrowed client and its phase" {
+    var cf_buf: [64]u8 = undefined;
+    var client: scram.Client.Borrowed = try .init(&cf_buf, .{
+        .username = "user",
+        .nonce = "rOprNGfwEbeRWgbNEkqO",
+    });
+    defer client.clear();
+    try testing.expectEqual(scram.Client.Phase.initial, client.phase());
+    try testing.expectEqualStrings(client_first, try client.initialResponse());
+
+    try client.beginFinalResponse(server_first, "pencil");
+    try testing.expectEqual(scram.Client.Phase.deriving, client.phase());
+    try testing.expectEqual(client_final.len, try client.finalResponseLen());
+    while (!(try client.step(64))) {}
+
+    try testing.expectEqual(scram.Client.Phase.derived, client.phase());
+    var final_buf: [128]u8 = undefined;
+    const final = try client.finishFinalResponse(&final_buf);
+    try testing.expectEqualStrings(client_final, final);
+    try testing.expectEqual(scram.Client.Phase.final_ready, client.phase());
+    try client.verifyServerFinal(server_final);
 }
