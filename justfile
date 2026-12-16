@@ -10,6 +10,11 @@ default:
 test:
     zig build test --summary all
 
+[doc("Run the fuzzer with an iteration budget, for example `just fuzz 50M`. Built-in test runner, safe mode for throughput")]
+[group("test")]
+fuzz LIMIT="10M":
+    zig build fuzz -Doptimize=safe --fuzz={{ LIMIT }}
+
 [doc("Lint Zig, Nix, Markdown, the workflows, and this justfile: ziglint (rules and fmt), nix fmt, oxfmt, actionlint, zizmor, and just --fmt")]
 [group("lint")]
 lint:

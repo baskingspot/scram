@@ -1,19 +1,36 @@
-//! By convention, root.zig is the root source file when making a package.
+//! SCRAM-SHA-256 in Zig: the client and server sides of RFC 5802 and RFC 7677,
+//! with no IO and no allocator.
+//!
+//! Messages parse and build as borrowed slices or into caller-owned storage.
+//! `Client` and `Server` run one exchange over fixed-capacity state. Randomness
+//! arrives as caller-supplied nonce bytes, and PBKDF2 can run in bounded steps
+//! through `Pbkdf2` or through `Client` when the event loop must stay live.
 
 const std = @import("std");
-const Io = std.Io;
+const testing = std.testing;
 
-/// This is a documentation comment to explain the `printAnotherMessage` function below.
-///
-/// Accepting an `Io.Writer` instance is a handy way to write reusable code.
-pub fn printAnotherMessage(writer: *Io.Writer) Io.Writer.Error!void {
-    try writer.writeAll("Run `zig build test` to run the tests.\n");
-}
+pub const Client = @import("Client.zig");
+pub const kdf = @import("kdf.zig");
+pub const message = @import("message.zig");
+pub const Pbkdf2 = @import("Pbkdf2.zig");
+pub const Server = @import("Server.zig");
+pub const StoredSecret = @import("StoredSecret.zig");
 
-pub fn add(a: i32, b: i32) i32 {
-    return a + b;
-}
+/// The SASL mechanism name for SCRAM with SHA-256 and no channel binding.
+pub const mechanism = "SCRAM-SHA-256";
 
-test "basic add functionality" {
-    try std.testing.expect(add(3, 7) == 10);
+/// The SASL mechanism name for SCRAM with SHA-256 and channel binding.
+pub const mechanism_plus = "SCRAM-SHA-256-PLUS";
+
+// Keep tests reachable from the root so `zig build test` analyzes every file.
+test {
+    _ = Client;
+    _ = message;
+    _ = kdf;
+    _ = Pbkdf2;
+    _ = Server;
+    _ = StoredSecret;
+    _ = @import("tests.zig");
+    _ = @import("fuzz.zig");
+    testing.refAllDecls(@This());
 }
