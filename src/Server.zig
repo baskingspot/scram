@@ -53,6 +53,7 @@ pub const Mechanism = enum {
 };
 
 /// Server construction options.
+// ast-grep-ignore: public-struct-field-default -- options bag: callers set only the knobs they use
 pub const Options = struct {
     /// The server nonce suffix appended to the client nonce. Printable ASCII
     /// excluding comma, non-empty. Callers generate it from random bytes.
@@ -80,28 +81,42 @@ pub const Verified = struct {
 
 const Phase = enum { initial, accepted, first_sent, verified, failed };
 
-secret: StoredSecret = undefined,
-mechanism: Mechanism = .plain,
-allow_empty_username: bool = false,
-binding_name: buffer.Array(u8, max_message) = .empty,
-binding_data: buffer.Array(u8, Message.max_channel_binding_data) = .empty,
-server_nonce: buffer.Array(u8, max_message) = .empty,
-nonce: buffer.Array(u8, max_message) = .empty,
-client_first: buffer.Array(u8, max_message) = .empty,
-server_first: buffer.Array(u8, max_message) = .empty,
-client_binding: buffer.Array(u8, max_message) = .empty,
-server_final: buffer.Array(u8, Message.server_final_length) = .empty,
-gs2_header_len: u16 = 0,
-client_nonce: Span = .empty,
-username_span: Span = .empty,
-authzid_span: Span = .empty,
-phase: Phase = .initial,
+secret: StoredSecret,
+mechanism: Mechanism,
+allow_empty_username: bool,
+binding_name: buffer.Array(u8, max_message),
+binding_data: buffer.Array(u8, Message.max_channel_binding_data),
+server_nonce: buffer.Array(u8, max_message),
+nonce: buffer.Array(u8, max_message),
+client_first: buffer.Array(u8, max_message),
+server_first: buffer.Array(u8, max_message),
+client_binding: buffer.Array(u8, max_message),
+server_final: buffer.Array(u8, Message.server_final_length),
+gs2_header_len: u16,
+client_nonce: Span,
+username_span: Span,
+authzid_span: Span,
+phase: Phase,
 
 /// Prepare a server exchange with a server nonce suffix and configuration.
 pub fn init(options: Options) Error!Server {
     var self: Server = .{
+        .secret = undefined,
         .mechanism = options.mechanism,
         .allow_empty_username = options.allow_empty_username,
+        .binding_name = .empty,
+        .binding_data = .empty,
+        .server_nonce = .empty,
+        .nonce = .empty,
+        .client_first = .empty,
+        .server_first = .empty,
+        .client_binding = .empty,
+        .server_final = .empty,
+        .gs2_header_len = 0,
+        .client_nonce = .empty,
+        .username_span = .empty,
+        .authzid_span = .empty,
+        .phase = .initial,
     };
     if (!Message.isValidNonce(options.nonce)) return error.InvalidFormat;
     try self.server_nonce.appendSlice(options.nonce);

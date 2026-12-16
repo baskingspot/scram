@@ -4,11 +4,11 @@ Working notes for AI coding agents in baskingspot/scram.
 
 ## What this is
 
-SCRAM-SHA-256 in Zig: the client and server sides of RFC 5802 and RFC 7677, with no IO and no allocator. It is incubating: unstable, with no promises about its API.
+SCRAM-SHA-256 in Zig: the client and server sides of RFC 5802 and RFC 7677, with no IO and no allocator.
 
 ## Environment
 
-Zig 0.17, the current stable. The flake is the tool contract, from `baskingspot/nix`: direnv loads the dev shell from `.envrc`, which provides Zig, `ziglint`, and the base tools. Nothing comes from the system PATH. The shell is already in it, so run commands directly. For another directory's dev shell, use `direnv exec <dir> <command>`. The justfile is the command interface: `just test`, `just lint`, `just ci`. Run `just fmt` before you commit.
+Zig 0.17, the current stable. The flake is the tool contract, from `baskingspot/nix`: direnv loads the dev shell from `.envrc`, which provides Zig, `ziglint`, the docs tools, and the base tools. Nothing comes from the system PATH. The shell is already in it, so run commands directly. For another directory's dev shell, use `direnv exec <dir> <command>`. The justfile is the command interface: `just test`, `just lint`, `just doc`, `just ci`. Run `just fmt` before you commit.
 
 `build.zig.zon`'s `minimum_zig_version` names the release line, and the flake follows it with `zig.fromBuildZon`. A repo that must also build on the previous release imports that version too, gives it its own shell, and runs the suite there. Say which versions this repo supports here, in this paragraph, so there is one place to look.
 
@@ -16,10 +16,11 @@ Zig 0.17, the current stable. The flake is the tool contract, from `baskingspot/
 
 - Commit messages are one line, `area: summary`, and every commit is signed. Do not rewrite pushed history.
 - Gate commands on their exit codes, and claim only what you ran.
-- Format with `ziglint fmt` and lint with `ziglint`. `just fmt` and `just lint` run both.
+- Format with `ziglint fmt`. `just lint` runs `ziglint`, `baskingspot-lint`, and the formatters.
 - A dependency a user does not need is lazy. Call `b.dependencyLazy`, and put every use that needs a value inside `if (dep) |d| { ... }`. The first configure pass returns an error, and the build runner fetches the package after it. An unwrap outside that block panics, and it reads as a broken build script. A warm `zig-pkg` hides this, so check with `rm -rf zig-pkg .zig-cache && zig build test`.
 - This repo's GitHub settings come from `baskingspot/.github`, with `just settings`. Do not change them by hand.
-- To graduate the project, follow the `baskingspot-new-repo` skill: logos, a real README, and the audit passing.
+
+The guide is in `docs/content/_index.md`, its examples are in `docs/examples/root.zig` and compiled by `just test`, and `just api` writes `docs/data/api.json` from `src/root.zig`. The site builds with `just doc` into `zig-out/site/scram/` and deploys with `just doc-deploy` once the Worker exists.
 
 ## Changelog
 

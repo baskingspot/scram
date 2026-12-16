@@ -9,11 +9,11 @@ const testing = std.testing;
 
 const Span = @This();
 
-offset: u16 = 0,
-len: u16 = 0,
+offset: u16,
+len: u16,
 
 /// An empty span at offset zero.
-pub const empty: Span = .{};
+pub const empty: Span = .{ .offset = 0, .len = 0 };
 
 /// Record `sub` as an offset and length relative to `base`.
 pub fn from(base: []const u8, sub: []const u8) Span {

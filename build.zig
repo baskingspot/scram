@@ -34,6 +34,21 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&run_mod_tests.step);
 
+    // The guide's examples: the code docs/content shows, compiled against the
+    // public module so the guide cannot show code that does not build.
+    const guide_mod = b.createModule(.{
+        .root_source_file = b.path("docs/examples/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "scram", .module = mod }},
+    });
+    const guide_tests = b.addTest(.{
+        .root_module = guide_mod,
+        .test_runner = test_runner,
+    });
+    const run_guide_tests = b.addRunArtifact(guide_tests);
+    test_step.dependOn(&run_guide_tests.step);
+
     // Fuzzing needs the built-in runner and the LLVM backend: testingx refuses
     // fuzz mode because the fuzzer speaks a private protocol, and the counters
     // the fuzzer reads are only emitted by LLVM. `just fuzz` drives this.

@@ -23,7 +23,10 @@ All notable changes to scram are recorded here. The format follows
   `.{ .validation = .trusted }` to skip syntax checks for trusted input.
 - `kdf` and `Pbkdf2`: Hi(), the SCRAM signature formulas, and a resumable
   PBKDF2-HMAC-SHA256 state machine. `Pbkdf2.step(n)` performs at most `n`
-  iterations and exposes `done()` and `remaining()`.
+  iterations and exposes `done()` and `remaining()`. `Pbkdf2` and `kdf.hi`
+  precompute HMAC-SHA256 key pads once, so 4096 iterations take about 310 us
+  on Neoverse-V3. Empty usernames require `allow_empty_username`, and
+  `Client.Options.username` is required.
 - `StoredSecret`: holds salt, iteration count, StoredKey, and ServerKey, built
   from raw keys with `fromKeys` or a password with `fromPassword`. `parse` and
   `format` handle the PostgreSQL `SCRAM-SHA-256$...` verifier string.
@@ -34,11 +37,3 @@ All notable changes to scram are recorded here. The format follows
   `message.appendClientProof`, `message.server_final_length`, `kdf.AuthMessage`,
   `kdf.clientSignatureParts`, and `kdf.serverSignatureParts` for zero-copy
   `AuthMessage` signing and two-step client-final construction.
-
-### Changed
-
-- `Pbkdf2` and `kdf.hi` precompute HMAC-SHA256 key pads once, halving the
-  SHA-256 compressions per iteration. On Neoverse-V3, 4096 iterations drop
-  from roughly 580 us to 310 us.
-- Empty usernames require `allow_empty_username`; the default parser and
-  client reject them. `Client.Options.username` is required.

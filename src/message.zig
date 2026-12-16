@@ -98,12 +98,14 @@ pub const Validation = enum {
 };
 
 /// Options shared by the message parsers.
+// ast-grep-ignore: public-struct-field-default -- options bag: callers set only the knobs they use
 pub const ParseOptions = struct {
     /// Syntax check level. The default rejects malformed input.
     validation: Validation = .strict,
 };
 
 /// Options for `parseClientFirst`.
+// ast-grep-ignore: public-struct-field-default -- options bag: callers set only the knobs they use
 pub const ParseClientFirstOptions = struct {
     /// Accept an empty username (`n=`). RFC 5802 requires at least one
     /// character, but PostgreSQL carries the identity in its startup message
@@ -114,6 +116,7 @@ pub const ParseClientFirstOptions = struct {
 };
 
 /// Options for `buildClientFirst`.
+// ast-grep-ignore: public-struct-field-default -- options bag: callers set only the knobs they use
 pub const ClientFirstOptions = struct {
     /// The unescaped authentication identity. Empty is rejected unless
     /// `allow_empty_username` is set.

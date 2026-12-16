@@ -39,6 +39,7 @@ pub const Error = Message.Error || error{
 pub const max_iterations: u32 = 1 << 20;
 
 /// Client construction options.
+// ast-grep-ignore: public-struct-field-default -- options bag: callers set only the knobs they use
 pub const Options = struct {
     /// The unescaped authentication identity. Empty sends `n=` and requires
     /// `allow_empty_username`; PostgreSQL clients use that because the startup
@@ -63,11 +64,11 @@ channel_binding: buffer.Array(u8, max_message),
 server_first: buffer.Array(u8, max_message),
 client_final: buffer.Array(u8, max_message),
 expected_server_signature: Hash,
-pbkdf2: Pbkdf2 = undefined,
-phase: Phase = .initial,
-gs2_header_len: u16 = 0,
-client_nonce: Span = .empty,
-server_nonce: Span = .empty,
+pbkdf2: Pbkdf2,
+phase: Phase,
+gs2_header_len: u16,
+client_nonce: Span,
+server_nonce: Span,
 
 /// Start an exchange and build the client-first message.
 pub fn init(options: Options) Error!Client {
@@ -77,6 +78,11 @@ pub fn init(options: Options) Error!Client {
         .server_first = .empty,
         .client_final = .empty,
         .expected_server_signature = undefined,
+        .pbkdf2 = undefined,
+        .phase = .initial,
+        .gs2_header_len = 0,
+        .client_nonce = .empty,
+        .server_nonce = .empty,
     };
 
     const built = try Message.buildClientFirst(self.client_first.unusedCapacitySlice(), .{
