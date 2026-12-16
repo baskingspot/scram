@@ -15,6 +15,9 @@ const assert = std.debug.assert;
 const mem = std.mem;
 const testing = std.testing;
 
+const simd = @import("simd.zig");
+const Vec = simd.Vec;
+
 /// SHA-256 block length in bytes.
 pub const block_length = Sha256.block_length;
 /// HMAC-SHA256 output length in bytes.
@@ -35,34 +38,41 @@ outer: Midstate,
 
 /// Expand `key` into the inner and outer pad midstates.
 pub fn init(key: []const u8) HmacSha256 {
-    var storage: [block_length * 2]u8 = undefined;
-    defer crypto.secureZero(u8, &storage);
+    comptime assert(mac_length <= block_length);
+    comptime assert(block_length % 32 == 0);
 
-    const block = storage[0..block_length];
-    const pad = storage[block_length..];
-    @memset(block, 0);
-
+    var pad: [block_length]u8 = @splat(0);
+    defer crypto.secureZero(u8, &pad);
     if (key.len > block_length) {
-        Sha256.hash(key, block[0..mac_length], .{});
+        Sha256.hash(key, pad[0..mac_length], .{});
     } else {
-        @memcpy(block[0..key.len], key);
+        @memcpy(pad[0..key.len], key);
     }
 
-    var inner: Sha256 = .init(.{});
-    defer crypto.secureZero(u8, mem.asBytes(&inner));
-    for (block, 0..) |byte, i| pad[i] = byte ^ 0x36;
-    inner.update(pad);
-    assert(inner.buf_len == 0);
-    assert(inner.total_len == block_length);
+    xorPad(&pad, 0x36);
+    var h: Sha256 = .init(.{});
+    defer crypto.secureZero(u8, mem.asBytes(&h));
+    h.update(&pad);
+    assert(h.buf_len == 0);
+    assert(h.total_len == block_length);
+    const inner = h.s;
 
-    var outer: Sha256 = .init(.{});
-    defer crypto.secureZero(u8, mem.asBytes(&outer));
-    for (block, 0..) |byte, i| pad[i] = byte ^ 0x5c;
-    outer.update(pad);
-    assert(outer.buf_len == 0);
-    assert(outer.total_len == block_length);
+    xorPad(&pad, 0x36 ^ 0x5c);
+    h = .init(.{});
+    h.update(&pad);
+    assert(h.buf_len == 0);
+    assert(h.total_len == block_length);
+    const outer = h.s;
 
-    return .{ .inner = inner.s, .outer = outer.s };
+    return .{ .inner = inner, .outer = outer };
+}
+
+inline fn xorPad(pad: *[block_length]u8, mask: u8) void {
+    const vmask: Vec = @splat(mask);
+    inline for (0..block_length / 32) |i| {
+        const chunk = pad[i * 32 ..][0..32];
+        chunk.* = @as(Vec, chunk.*) ^ vmask;
+    }
 }
 
 /// Reconstruct a `Sha256` streaming context positioned right after one 64-byte
