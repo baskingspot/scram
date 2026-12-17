@@ -5,6 +5,13 @@ All notable changes to scram are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `Client.finalResponseWithSaltedPassword`, `Client.finalResponseWithKeys`,
+  `Client.saltedPassword`, their `Client.Borrowed` counterparts, and
+  `kdf.keysFromClientAndServer` to complete SCRAM exchanges from cached
+  `SaltedPassword` or `ClientKey`/`ServerKey` material without rerunning PBKDF2.
+
 ### Changed
 
 - `codec.appendIterations` writes decimal counts directly into the target
