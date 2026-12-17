@@ -266,3 +266,89 @@ test "escaped username round-trips through the exchange" {
     const verified = try server.verifyClientFinal(client_final);
     try client.verifyServerFinal(verified.server_final);
 }
+
+test "precomputed salted password and keys round-trip with server and channel binding" {
+    const binding_data: [32]u8 = @splat(0x5a);
+    const binding: message.Binding = .{
+        .name = "tls-server-end-point",
+        .data = &binding_data,
+    };
+    const secret: StoredSecret = try .fromPassword("pencil", "salt", 64);
+    const salted = try kdf.hi("pencil", "salt", 64);
+    const keys = kdf.keysFromSaltedPassword(&salted);
+
+    // Client with SaltedPassword + channel binding.
+    {
+        var client: Client = try .init(.{
+            .username = "user",
+            .nonce = "client-salted",
+            .channel_binding = .{ .used = binding },
+        });
+        defer client.clear();
+        var server: Server = try .init(.{
+            .nonce = "server-salted",
+            .channel_binding = binding,
+            .mechanism = .plus,
+        });
+        defer server.clear();
+
+        try server.acceptClientFirst(try client.initialResponse());
+        const server_first = try server.serverFirst(secret);
+        const client_final = try client.finalResponseWithSaltedPassword(server_first, &salted);
+        const verified = try server.verifyClientFinal(client_final);
+        try testing.expectEqualSlices(u8, &keys.client_key, &verified.client_key);
+        try client.verifyServerFinal(verified.server_final);
+    }
+
+    // Borrowed client with ClientKey + ServerKey + channel binding.
+    {
+        var cf_buf: [128]u8 = undefined;
+        var final_buf: [256]u8 = undefined;
+        var client: Client.Borrowed = try .init(&cf_buf, .{
+            .username = "user",
+            .nonce = "client-keys",
+            .channel_binding = .{ .used = binding },
+        });
+        defer client.clear();
+        var server: Server = try .init(.{
+            .nonce = "server-keys",
+            .channel_binding = binding,
+            .mechanism = .plus,
+        });
+        defer server.clear();
+
+        try server.acceptClientFirst(try client.initialResponse());
+        const server_first = try server.serverFirst(secret);
+        const client_final = try client.finalResponseWithKeys(
+            &final_buf,
+            server_first,
+            &keys.client_key,
+            &keys.server_key,
+        );
+        const verified = try server.verifyClientFinal(client_final);
+        try testing.expectEqualSlices(u8, &keys.client_key, &verified.client_key);
+        try client.verifyServerFinal(verified.server_final);
+    }
+
+    // Server rejects proof built with wrong ClientKey.
+    {
+        var wrong_client_key = keys.client_key;
+        wrong_client_key[0] ^= 0x01;
+        var client: Client = try .init(.{
+            .username = "user",
+            .nonce = "client-wrong",
+        });
+        defer client.clear();
+        var server: Server = try .init(.{ .nonce = "server-wrong" });
+        defer server.clear();
+
+        try server.acceptClientFirst(try client.initialResponse());
+        const server_first = try server.serverFirst(secret);
+        const client_final = try client.finalResponseWithKeys(
+            server_first,
+            &wrong_client_key,
+            &keys.server_key,
+        );
+        try testing.expectError(error.InvalidProof, server.verifyClientFinal(client_final));
+    }
+}

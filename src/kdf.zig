@@ -67,6 +67,16 @@ pub fn keysFromSaltedPassword(salted_password: *const Hash) Keys {
     };
 }
 
+/// Build `Keys` from precomputed ClientKey and ServerKey by deriving
+/// `StoredKey = H(ClientKey)`.
+pub fn keysFromClientAndServer(client_key: *const Hash, server_key: *const Hash) Keys {
+    return .{
+        .client_key = client_key.*,
+        .stored_key = storedKey(client_key),
+        .server_key = server_key.*,
+    };
+}
+
 /// Derive ClientKey, StoredKey, and ServerKey from a raw password, salt, and
 /// iteration count.
 pub fn deriveKeys(
@@ -147,6 +157,11 @@ test "RFC 7677 keys" {
     try testing.expectEqualSlices(u8, &test_vectors.client_key, &keys.client_key);
     try testing.expectEqualSlices(u8, &test_vectors.stored_key, &keys.stored_key);
     try testing.expectEqualSlices(u8, &test_vectors.server_key, &keys.server_key);
+
+    const from_pair = keysFromClientAndServer(&test_vectors.client_key, &test_vectors.server_key);
+    try testing.expectEqualSlices(u8, &test_vectors.client_key, &from_pair.client_key);
+    try testing.expectEqualSlices(u8, &test_vectors.stored_key, &from_pair.stored_key);
+    try testing.expectEqualSlices(u8, &test_vectors.server_key, &from_pair.server_key);
 }
 
 test "streaming signatures match flat AuthMessage signatures" {

@@ -166,6 +166,84 @@ pub fn finalResponse(
     return self.finishFinalResponse();
 }
 
+/// Complete the exchange in one call using a precomputed `SaltedPassword`
+/// (`kdf.hi(password, salt, iterations)`), skipping PBKDF2 while still parsing
+/// `server_first`, validating its nonce prefix and iteration bound, building
+/// the client proof, and remembering the expected ServerSignature for
+/// `verifyServerFinal`.
+pub fn finalResponseWithSaltedPassword(
+    self: *Client,
+    server_first: []const u8,
+    salted_password: *const Hash,
+) Error![]const u8 {
+    var keys = kdf.keysFromSaltedPassword(salted_password);
+    defer crypto.secureZero(u8, mem.asBytes(&keys));
+    return self.finalResponseWithDerivedKeys(server_first, &keys);
+}
+
+/// Complete the exchange in one call using precomputed `ClientKey` and
+/// `ServerKey`, deriving `StoredKey = H(ClientKey)` and skipping PBKDF2 while
+/// still parsing `server_first`, validating its nonce prefix and iteration
+/// bound, building the client proof, and remembering the expected
+/// ServerSignature for `verifyServerFinal`.
+pub fn finalResponseWithKeys(
+    self: *Client,
+    server_first: []const u8,
+    client_key: *const Hash,
+    server_key: *const Hash,
+) Error![]const u8 {
+    var keys = kdf.keysFromClientAndServer(client_key, server_key);
+    defer crypto.secureZero(u8, mem.asBytes(&keys));
+    return self.finalResponseWithDerivedKeys(server_first, &keys);
+}
+
+fn finalResponseWithDerivedKeys(
+    self: *Client,
+    server_first: []const u8,
+    keys: *const kdf.Keys,
+) Error![]const u8 {
+    if (self.state != .initial) return error.InvalidState;
+    if (server_first.len > max_message) return error.NoSpaceLeft;
+
+    const client_nonce = self.client_nonce.slice(self.client_first.constSlice());
+    const parsed = try parseServerFirstForClient(client_nonce, server_first);
+    const server_nonce: Span = .from(server_first, parsed.nonce);
+    const final_needed = finalResponseLenFor(
+        self.gs2_header_len,
+        self.binding_data.len,
+        server_nonce.len,
+    );
+    if (final_needed > max_message) return error.NoSpaceLeft;
+
+    var client_final: buffer.Array(u8, max_message) = .empty;
+    const result = try completeFinalResponseWithKeys(
+        client_final.unusedCapacitySlice(),
+        keys,
+        self.client_first.constSlice(),
+        self.gs2_header_len,
+        self.binding_data.constSlice(),
+        server_first,
+        server_nonce,
+    );
+    client_final.resize(result.message.len);
+    self.binding_data.secureClear();
+    self.state = .{ .final_ready = .{
+        .client_final = client_final,
+        .expected_server_signature = result.expected_server_signature,
+    } };
+    return self.state.final_ready.client_final.constSlice();
+}
+
+/// Borrow the derived `SaltedPassword` once `step` reports completion and
+/// before `finishFinalResponse` consumes and wipes it. Returns
+/// `error.InvalidState` unless `phase()` is `.derived`.
+pub fn saltedPassword(self: *const Client) Error!*const Hash {
+    if (self.state != .active or self.state.active.crypto != .derived) {
+        return error.InvalidState;
+    }
+    return &self.state.active.crypto.derived;
+}
+
 /// Parse `server_first`, validate its nonce and iteration count, and start
 /// incremental PBKDF2 derivation.
 ///
@@ -387,6 +465,88 @@ pub const Borrowed = struct {
         return self.finishFinalResponse(out);
     }
 
+    /// Complete the exchange in one call using a precomputed `SaltedPassword`
+    /// (`kdf.hi(password, salt, iterations)`), skipping PBKDF2 while still
+    /// parsing `server_first`, validating its nonce prefix and iteration bound,
+    /// and writing the client-final-message into `out`.
+    ///
+    /// If `out` is too short for the client-final-message, returns
+    /// `error.NoSpaceLeft` without leaving the `.initial` phase so the caller
+    /// may retry with a larger buffer.
+    pub fn finalResponseWithSaltedPassword(
+        self: *Borrowed,
+        out: []u8,
+        server_first: []const u8,
+        salted_password: *const Hash,
+    ) Error![]const u8 {
+        var keys = kdf.keysFromSaltedPassword(salted_password);
+        defer crypto.secureZero(u8, mem.asBytes(&keys));
+        return self.finalResponseWithDerivedKeys(out, server_first, &keys);
+    }
+
+    /// Complete the exchange in one call using precomputed `ClientKey` and
+    /// `ServerKey`, deriving `StoredKey = H(ClientKey)` and skipping PBKDF2
+    /// while still parsing `server_first`, validating its nonce prefix and
+    /// iteration bound, and writing the client-final-message into `out`.
+    ///
+    /// If `out` is too short for the client-final-message, returns
+    /// `error.NoSpaceLeft` without leaving the `.initial` phase so the caller
+    /// may retry with a larger buffer.
+    pub fn finalResponseWithKeys(
+        self: *Borrowed,
+        out: []u8,
+        server_first: []const u8,
+        client_key: *const Hash,
+        server_key: *const Hash,
+    ) Error![]const u8 {
+        var keys = kdf.keysFromClientAndServer(client_key, server_key);
+        defer crypto.secureZero(u8, mem.asBytes(&keys));
+        return self.finalResponseWithDerivedKeys(out, server_first, &keys);
+    }
+
+    fn finalResponseWithDerivedKeys(
+        self: *Borrowed,
+        out: []u8,
+        server_first: []const u8,
+        keys: *const kdf.Keys,
+    ) Error![]const u8 {
+        if (self.state != .initial) return error.InvalidState;
+        if (server_first.len > max_message) return error.NoSpaceLeft;
+
+        const init_state = self.state.initial;
+        const client_nonce = init_state.client_nonce.slice(init_state.client_first);
+        const parsed = try parseServerFirstForClient(client_nonce, server_first);
+        const server_nonce: Span = .from(server_first, parsed.nonce);
+        const final_needed = finalResponseLenFor(
+            init_state.gs2_header_len,
+            init_state.binding_data.len,
+            server_nonce.len,
+        );
+        if (final_needed > max_message or out.len < final_needed) {
+            return error.NoSpaceLeft;
+        }
+
+        const result = try completeFinalResponseWithKeys(
+            out,
+            keys,
+            init_state.client_first,
+            init_state.gs2_header_len,
+            init_state.binding_data,
+            server_first,
+            server_nonce,
+        );
+        self.state = .{ .final_ready = result.expected_server_signature };
+        return result.message;
+    }
+
+    /// Borrow the derived `SaltedPassword` once `step` reports completion and
+    /// before `finishFinalResponse` consumes and wipes it. Returns
+    /// `error.InvalidState` unless `phase()` is `.derived`.
+    pub fn saltedPassword(self: *const Borrowed) Error!*const Hash {
+        if (self.state != .derived) return error.InvalidState;
+        return &self.state.derived.salted_password;
+    }
+
     /// Parse `server_first`, validate its nonce and iteration count, and start
     /// incremental PBKDF2 derivation.
     ///
@@ -521,14 +681,22 @@ const StartedDerivation = struct {
     server_nonce: Span,
 };
 
+fn parseServerFirstForClient(
+    client_nonce: []const u8,
+    server_first: []const u8,
+) Error!message.ServerFirst {
+    const parsed = try message.parseServerFirst(server_first);
+    if (parsed.iterations > max_iterations) return error.InvalidFormat;
+    if (!mem.startsWith(u8, parsed.nonce, client_nonce)) return error.InvalidFormat;
+    return parsed;
+}
+
 fn startDerivation(
     client_nonce: []const u8,
     server_first: []const u8,
     password: []const u8,
 ) Error!StartedDerivation {
-    const parsed = try message.parseServerFirst(server_first);
-    if (parsed.iterations > max_iterations) return error.InvalidFormat;
-    if (!mem.startsWith(u8, parsed.nonce, client_nonce)) return error.InvalidFormat;
+    const parsed = try parseServerFirstForClient(client_nonce, server_first);
 
     var salt_buf: [message.max_salt]u8 = undefined;
     const salt = codec.decodeSalt(&salt_buf, parsed.salt_b64) catch unreachable;
@@ -565,7 +733,26 @@ fn completeFinalResponse(
 ) Error!CompletedFinal {
     var keys = kdf.keysFromSaltedPassword(salted_password);
     defer crypto.secureZero(u8, mem.asBytes(&keys));
+    return completeFinalResponseWithKeys(
+        out,
+        &keys,
+        client_first,
+        gs2_header_len,
+        binding_data,
+        server_first,
+        server_nonce,
+    );
+}
 
+fn completeFinalResponseWithKeys(
+    out: []u8,
+    keys: *const kdf.Keys,
+    client_first: []const u8,
+    gs2_header_len: u16,
+    binding_data: []const u8,
+    server_first: []const u8,
+    server_nonce: Span,
+) Error!CompletedFinal {
     var cbind_buf: [base64.encodedLen(max_message + message.max_channel_binding_data)]u8 =
         undefined;
     const channel_binding_b64 = try message.channelBindingValue(
@@ -829,6 +1016,272 @@ test "borrowed client exposes phase and rejects out-of-order calls" {
     try testing.expectError(error.InvalidState, client.finalResponseLen());
     try testing.expectError(error.InvalidState, client.step(0));
     try client.verifyServerFinal(test_vectors.server_final);
+}
+
+test "RFC 7677 client exchange with precomputed salted password and keys" {
+    const salted = try kdf.hi(
+        test_vectors.password,
+        &test_vectors.salt,
+        test_vectors.iterations,
+    );
+
+    // Client with SaltedPassword.
+    var by_salted: Client = try .init(.{
+        .username = test_vectors.username,
+        .nonce = test_vectors.client_nonce,
+    });
+    defer by_salted.clear();
+    const final_salted = try by_salted.finalResponseWithSaltedPassword(
+        test_vectors.server_first,
+        &salted,
+    );
+    try testing.expectEqualStrings(test_vectors.client_final, final_salted);
+    try testing.expectEqual(Phase.final_ready, by_salted.phase());
+    try by_salted.verifyServerFinal(test_vectors.server_final);
+
+    // Client with ClientKey + ServerKey.
+    var by_keys: Client = try .init(.{
+        .username = test_vectors.username,
+        .nonce = test_vectors.client_nonce,
+    });
+    defer by_keys.clear();
+    const final_keys = try by_keys.finalResponseWithKeys(
+        test_vectors.server_first,
+        &test_vectors.client_key,
+        &test_vectors.server_key,
+    );
+    try testing.expectEqualStrings(test_vectors.client_final, final_keys);
+    try testing.expectEqual(Phase.final_ready, by_keys.phase());
+    try by_keys.verifyServerFinal(test_vectors.server_final);
+
+    // Borrowed with SaltedPassword, including short-buffer retry without state loss.
+    var cf_buf: [64]u8 = undefined;
+    var final_buf: [128]u8 = undefined;
+    var small: [16]u8 = undefined;
+    var b_salted: Borrowed = try .init(&cf_buf, .{
+        .username = test_vectors.username,
+        .nonce = test_vectors.client_nonce,
+    });
+    defer b_salted.clear();
+    try testing.expectError(
+        error.NoSpaceLeft,
+        b_salted.finalResponseWithSaltedPassword(&small, test_vectors.server_first, &salted),
+    );
+    try testing.expectEqual(Phase.initial, b_salted.phase());
+    const b_final_salted = try b_salted.finalResponseWithSaltedPassword(
+        &final_buf,
+        test_vectors.server_first,
+        &salted,
+    );
+    try testing.expectEqualStrings(test_vectors.client_final, b_final_salted);
+    try testing.expectEqual(Phase.final_ready, b_salted.phase());
+    try b_salted.verifyServerFinal(test_vectors.server_final);
+
+    // Borrowed with ClientKey + ServerKey, including short-buffer retry.
+    var b_keys: Borrowed = try .init(&cf_buf, .{
+        .username = test_vectors.username,
+        .nonce = test_vectors.client_nonce,
+    });
+    defer b_keys.clear();
+    try testing.expectError(
+        error.NoSpaceLeft,
+        b_keys.finalResponseWithKeys(
+            &small,
+            test_vectors.server_first,
+            &test_vectors.client_key,
+            &test_vectors.server_key,
+        ),
+    );
+    try testing.expectEqual(Phase.initial, b_keys.phase());
+    const b_final_keys = try b_keys.finalResponseWithKeys(
+        &final_buf,
+        test_vectors.server_first,
+        &test_vectors.client_key,
+        &test_vectors.server_key,
+    );
+    try testing.expectEqualStrings(test_vectors.client_final, b_final_keys);
+    try testing.expectEqual(Phase.final_ready, b_keys.phase());
+    try b_keys.verifyServerFinal(test_vectors.server_final);
+}
+
+test "precomputed auth rejects wrong keys, nonce mismatch, bad iterations, and bad phases" {
+    const salted = try kdf.hi(
+        test_vectors.password,
+        &test_vectors.salt,
+        test_vectors.iterations,
+    );
+    var wrong_salted = salted;
+    wrong_salted[0] ^= 0xff;
+    var wrong_client_key = test_vectors.client_key;
+    wrong_client_key[0] ^= 0xff;
+    var wrong_server_key = test_vectors.server_key;
+    wrong_server_key[0] ^= 0xff;
+
+    // Wrong SaltedPassword produces a mismatched proof and fails server verification.
+    var bad_salted: Client = try .init(.{
+        .username = test_vectors.username,
+        .nonce = test_vectors.client_nonce,
+    });
+    defer bad_salted.clear();
+    const bad_salted_final = try bad_salted.finalResponseWithSaltedPassword(
+        test_vectors.server_first,
+        &wrong_salted,
+    );
+    try testing.expect(!mem.eql(u8, test_vectors.client_final, bad_salted_final));
+    try testing.expectError(
+        error.InvalidFormat,
+        bad_salted.verifyServerFinal(test_vectors.server_final),
+    );
+
+    // Wrong ClientKey changes the client proof; ServerKey still verifies server-final.
+    var bad_ck: Client = try .init(.{
+        .username = test_vectors.username,
+        .nonce = test_vectors.client_nonce,
+    });
+    defer bad_ck.clear();
+    const bad_ck_final = try bad_ck.finalResponseWithKeys(
+        test_vectors.server_first,
+        &wrong_client_key,
+        &test_vectors.server_key,
+    );
+    try testing.expect(!mem.eql(u8, test_vectors.client_final, bad_ck_final));
+
+    // Wrong ServerKey fails verifyServerFinal on both Client and Borrowed.
+    var bad_sk: Client = try .init(.{
+        .username = test_vectors.username,
+        .nonce = test_vectors.client_nonce,
+    });
+    defer bad_sk.clear();
+    _ = try bad_sk.finalResponseWithKeys(
+        test_vectors.server_first,
+        &test_vectors.client_key,
+        &wrong_server_key,
+    );
+    try testing.expectError(
+        error.InvalidFormat,
+        bad_sk.verifyServerFinal(test_vectors.server_final),
+    );
+
+    var cf_buf: [64]u8 = undefined;
+    var final_buf: [128]u8 = undefined;
+    var b_bad_sk: Borrowed = try .init(&cf_buf, .{
+        .username = test_vectors.username,
+        .nonce = test_vectors.client_nonce,
+    });
+    defer b_bad_sk.clear();
+    _ = try b_bad_sk.finalResponseWithKeys(
+        &final_buf,
+        test_vectors.server_first,
+        &test_vectors.client_key,
+        &wrong_server_key,
+    );
+    try testing.expectError(
+        error.InvalidFormat,
+        b_bad_sk.verifyServerFinal(test_vectors.server_final),
+    );
+
+    // Nonce mismatch and excessive iterations are rejected before state transition.
+    var checked: Client = try .init(.{
+        .username = test_vectors.username,
+        .nonce = test_vectors.client_nonce,
+    });
+    defer checked.clear();
+    try testing.expectError(
+        error.InvalidFormat,
+        checked.finalResponseWithSaltedPassword(
+            "r=wrong,s=" ++ test_vectors.salt_b64 ++ ",i=4096",
+            &salted,
+        ),
+    );
+    try testing.expectError(
+        error.InvalidFormat,
+        checked.finalResponseWithKeys(
+            "r=wrong,s=" ++ test_vectors.salt_b64 ++ ",i=4096",
+            &test_vectors.client_key,
+            &test_vectors.server_key,
+        ),
+    );
+    try testing.expectError(
+        error.InvalidFormat,
+        checked.finalResponseWithSaltedPassword(
+            "r=" ++ test_vectors.combined_nonce ++ ",s=" ++ test_vectors.salt_b64 ++ ",i=1048577",
+            &salted,
+        ),
+    );
+    try testing.expectError(
+        error.InvalidFormat,
+        checked.finalResponseWithKeys(
+            "r=" ++ test_vectors.combined_nonce ++ ",s=" ++ test_vectors.salt_b64 ++ ",i=0",
+            &test_vectors.client_key,
+            &test_vectors.server_key,
+        ),
+    );
+    try testing.expectEqual(Phase.initial, checked.phase());
+
+    // Calling again after reaching final_ready returns InvalidState.
+    _ = try checked.finalResponseWithSaltedPassword(test_vectors.server_first, &salted);
+    try testing.expectError(
+        error.InvalidState,
+        checked.finalResponseWithSaltedPassword(test_vectors.server_first, &salted),
+    );
+    try testing.expectError(
+        error.InvalidState,
+        checked.finalResponseWithKeys(
+            test_vectors.server_first,
+            &test_vectors.client_key,
+            &test_vectors.server_key,
+        ),
+    );
+}
+
+test "saltedPassword exposes derived secret only in derived phase for caching" {
+    const expected = try kdf.hi(
+        test_vectors.password,
+        &test_vectors.salt,
+        test_vectors.iterations,
+    );
+
+    var client: Client = try .init(.{
+        .username = test_vectors.username,
+        .nonce = test_vectors.client_nonce,
+    });
+    defer client.clear();
+    try testing.expectError(error.InvalidState, client.saltedPassword());
+    try client.beginFinalResponse(test_vectors.server_first, test_vectors.password);
+    try testing.expectError(error.InvalidState, client.saltedPassword());
+    while (!(try client.step(64))) {}
+    const captured = (try client.saltedPassword()).*;
+    try testing.expectEqualSlices(u8, &expected, &captured);
+    _ = try client.finishFinalResponse();
+    try testing.expectError(error.InvalidState, client.saltedPassword());
+
+    var cf_buf: [64]u8 = undefined;
+    var final_buf: [128]u8 = undefined;
+    var b: Borrowed = try .init(&cf_buf, .{
+        .username = test_vectors.username,
+        .nonce = test_vectors.client_nonce,
+    });
+    defer b.clear();
+    try testing.expectError(error.InvalidState, b.saltedPassword());
+    try b.beginFinalResponse(test_vectors.server_first, test_vectors.password);
+    try testing.expectError(error.InvalidState, b.saltedPassword());
+    while (!(try b.step(64))) {}
+    const b_captured = (try b.saltedPassword()).*;
+    try testing.expectEqualSlices(u8, &expected, &b_captured);
+    _ = try b.finishFinalResponse(&final_buf);
+    try testing.expectError(error.InvalidState, b.saltedPassword());
+
+    // Reuse captured SaltedPassword in a fresh exchange.
+    var cached: Client = try .init(.{
+        .username = test_vectors.username,
+        .nonce = test_vectors.client_nonce,
+    });
+    defer cached.clear();
+    try testing.expectEqualStrings(
+        test_vectors.client_final,
+        try cached.finalResponseWithSaltedPassword(test_vectors.server_first, &b_captured),
+    );
+    try cached.verifyServerFinal(test_vectors.server_final);
 }
 
 test "struct size and alignment budgets" {
