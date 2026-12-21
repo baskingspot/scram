@@ -136,7 +136,7 @@ test "parse and format the RFC 7677 verifier" {
 }
 
 test "fromPassword matches the RFC 7677 verifier" {
-    const secret = try StoredSecret.fromPassword(
+    const secret: StoredSecret = try .fromPassword(
         test_vectors.password,
         &test_vectors.salt,
         test_vectors.iterations,
@@ -177,7 +177,7 @@ test "parse rejects malformed verifier strings" {
 }
 
 test "format reports a short buffer" {
-    const secret = try StoredSecret.fromPassword("pencil", "salt", 4096);
+    const secret: StoredSecret = try .fromPassword("pencil", "salt", 4096);
     var small: [16]u8 = undefined;
     try testing.expectError(error.NoSpaceLeft, secret.format(&small));
 }

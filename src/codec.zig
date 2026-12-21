@@ -138,7 +138,7 @@ test "base64 and iteration helpers round-trip and reject bad inputs" {
     try testing.expectEqualStrings("4294967295", w.constSlice());
     try testing.expectEqual(@as(u32, 4294967295), try parseIterations(w.constSlice()));
     var tiny_iter: [3]u8 = undefined;
-    var tw = buffer.Slice(u8).init(&tiny_iter);
+    var tw: buffer.Slice(u8) = .init(&tiny_iter);
     try testing.expectError(error.NoSpaceLeft, appendIterations(&tw, 4096));
     try testing.expectError(error.NoSpaceLeft, appendIterations(&tw, 4294967295));
     try testing.expectEqual(@as(usize, 0), tw.len);

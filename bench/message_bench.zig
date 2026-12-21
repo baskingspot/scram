@@ -76,7 +76,7 @@ pub fn benchmarkParseStoredSecret(b: *testingx.B) !void {
     var sink: usize = 0;
     defer b.keepAlive(sink);
     while (try b.loop()) {
-        const parsed = try scram.StoredSecret.parse(b.blackBox(vectors.stored_secret));
+        const parsed: scram.StoredSecret = try .parse(b.blackBox(vectors.stored_secret));
         sink +%= parsed.salt.len + parsed.iterations;
     }
 }

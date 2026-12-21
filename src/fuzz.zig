@@ -130,7 +130,7 @@ test "fuzz stored secret parser" {
             const parsed = StoredSecret.parse(input) catch return;
             var out: [512]u8 = undefined;
             const formatted = try parsed.format(&out);
-            const reparsed = try StoredSecret.parse(formatted);
+            const reparsed: StoredSecret = try .parse(formatted);
             try testing.expectEqual(parsed.iterations, reparsed.iterations);
             try testing.expectEqualStrings(
                 parsed.salt.constSlice(),

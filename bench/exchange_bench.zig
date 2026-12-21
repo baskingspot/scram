@@ -23,7 +23,7 @@ pub fn benchmarkClientFinal(b: *testingx.B) !void {
 }
 
 pub fn benchmarkServerVerify(b: *testingx.B) !void {
-    const secret = try scram.StoredSecret.parse(vectors.stored_secret);
+    const secret: scram.StoredSecret = try .parse(vectors.stored_secret);
     var sink: usize = 0;
     defer b.keepAlive(sink);
     while (try b.loop()) {
