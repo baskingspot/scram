@@ -6,7 +6,7 @@ SCRAM-SHA-256 in Zig: the client and server sides of RFC 5802 and RFC 7677, with
 
 SCRAM is the SASL challenge-response exchange from RFC 5802, with SHA-256 selected by RFC 7677. It is not tied to one protocol. `baskingspot/pg` keeps the PostgreSQL message framing and uses this package for the exchange; the same messages work in any SASL protocol that carries text attributes. The library owns no socket, clock, RNG, or allocator. Callers supply the nonces, move the message bytes, choose the channel-binding data, and authorize the authzid.
 
-- [Client](#client): `Client` builds client-first, parses server-first, derives the proof with blocking or incremental PBKDF2, and verifies the server signature.
+- [Client](#client): `Client` and `Client.Borrowed` build client-first, parse server-first, derive the proof with blocking or incremental PBKDF2 or from cached `SaltedPassword` or `ClientKey`/`ServerKey`, and verify the server signature.
 - [Server](#server): `Server` accepts client-first before lookup, builds server-first from a `StoredSecret`, verifies the proof, and returns the recovered ClientKey.
 - [Messages](#messages): `message` parses and builds the four text messages, validates the RFC 5802 syntax, and handles SASL names and GS2 channel binding.
 - [Keys and PBKDF2](#keys-and-pbkdf2): `kdf` computes Hi() and the SCRAM signatures, and `Pbkdf2` runs the derivation in caller-sized ticks.
@@ -85,11 +85,11 @@ const client_final = try client.finishFinalResponse();
 
 ## Borrowed storage
 
-`Client.Borrowed` runs the same exchange over caller-owned buffers. It writes client-first into a caller buffer and borrows the server-first input until `finishFinalResponse` returns. Messages are capped at `message.max_message` bytes (512), the same as `Client`. `finalResponseLen()` reports the exact client-final length, and `finishFinalResponse` returns `error.NoSpaceLeft` without clearing the derived key when the output buffer is short.
+`Client.Borrowed` runs the same exchange over caller-owned buffers. It writes client-first into a caller buffer and borrows the server-first input passed to `beginFinalResponse` until `finishFinalResponse` returns. Messages are capped at `message.max_message` bytes (512), the same as `Client`. `finalResponseLen()` reports the exact client-final length, and `finishFinalResponse` returns `error.NoSpaceLeft` without clearing the derived key when the output buffer is short.
 
-The `client_first` buffer, channel-binding data, and `server_first` slice must stay alive and at a stable address until `finishFinalResponse` returns. Moving the `Borrowed` value is safe; moving the storage it points into is not. If the client and its buffers live in one struct, initialize that struct in place and do not move it afterward, or keep the buffers at a fixed address.
+The `client_first` buffer and channel-binding data must stay alive and at a stable address until the client-final-message is built by `finishFinalResponse` or a `finalResponse` method. The `server_first` slice passed to `beginFinalResponse` must stay alive until `finishFinalResponse` returns. Moving the `Borrowed` value is safe; moving the storage it points into is not. If the client and its buffers live in one struct, initialize that struct in place and do not move it afterward, or keep the buffers at a fixed address.
 
-`Borrowed.phase()` reports the exchange phase, and `initialResponse`, `step`, `finalResponseLen`, `finishFinalResponse`, and `verifyServerFinal` return `error.InvalidState` when called out of order.
+`Borrowed.phase()` reports the exchange phase, and out-of-order calls return `error.InvalidState`.
 
 ```zig
 var cf_buf: [128]u8 = undefined;
@@ -102,6 +102,39 @@ while (!(try client.step(512))) {}
 var final_buf: [256]u8 = undefined;
 const client_final = try client.finishFinalResponse(&final_buf);
 ```
+
+## Precomputed credentials
+
+`finalResponse` runs PBKDF2 on every exchange. If the caller already holds the `SaltedPassword` from `kdf.hi(password, salt, iterations)`, or the `ClientKey` and `ServerKey` from a stored verifier, `finalResponseWithSaltedPassword` and `finalResponseWithKeys` complete the exchange without PBKDF2:
+
+```zig
+const salted = try scram.kdf.hi("pencil", &salt, 4096);
+var client: scram.Client = try .init(.{
+    .username = "user",
+    .nonce = client_nonce,
+});
+const client_first = try client.initialResponse();
+// Send client_first and read server_first.
+const client_final = try client.finalResponseWithSaltedPassword(server_first, &salted);
+try client.verifyServerFinal(server_final);
+```
+
+Both methods parse `server_first` and apply the same checks as `finalResponse`: the message syntax, the nonce prefix, the `Client.max_iterations` bound, and the `message.max_message` length cap. A nonce mismatch or an iteration count above the bound returns `error.InvalidFormat`; a message that does not fit returns `error.NoSpaceLeft`. They require the `.initial` phase and return `error.InvalidState` in any other phase. `finalResponseWithKeys` computes `StoredKey = kdf.storedKey(ClientKey)` and uses the supplied keys as given. `kdf.keysFromClientAndServer(client_key, server_key)` builds a `kdf.Keys` value from cached `ClientKey` and `ServerKey` for callers that want the derived fields.
+
+The cached value must be derived from the same password, salt, and iteration count as the server's `StoredSecret`. The client does not rerun PBKDF2 to compare them. A wrong `SaltedPassword` or `ClientKey` produces a proof that `Server.verifyClientFinal` rejects with `error.InvalidProof`. A wrong `ServerKey` produces a server signature that `verifyServerFinal` rejects with `error.InvalidFormat`.
+
+`Client.Borrowed` has `finalResponseWithSaltedPassword(out, server_first, &salted)` and `finalResponseWithKeys(out, server_first, &client_key, &server_key)`. They write the client-final-message into `out` and remember the expected ServerSignature for `verifyServerFinal`. If `out` is too short, they return `error.NoSpaceLeft` and stay in the `.initial` phase, so the caller can retry with a larger buffer.
+
+To capture the `SaltedPassword` from an incremental exchange, call `saltedPassword()` after `step` returns true and before `finishFinalResponse`:
+
+```zig
+try client.beginFinalResponse(server_first, password);
+while (!(try client.step(512))) {}
+const salted = (try client.saltedPassword()).*;
+const client_final = try client.finishFinalResponse();
+```
+
+`Client.saltedPassword()` returns `*const Hash` only when `phase()` reports `.derived`. In every other phase it returns `error.InvalidState`. `finishFinalResponse` wipes the derived key, so copy the value before that call. `Client.Borrowed.saltedPassword()` has the same phase rule.
 
 # Server
 
@@ -154,7 +187,7 @@ Trusted parsing still locates the fields and enforces their order. It skips UTF-
 
 # Keys and PBKDF2
 
-`kdf.hi(password, salt, iterations)` is the blocking Hi() function from RFC 5802. It returns the 32-byte `SaltedPassword`. `kdf.keysFromSaltedPassword` derives `ClientKey`, `StoredKey`, and `ServerKey`. `clientSignature`, `serverSignature`, `clientProof`, `recoverClientKey`, and `storedKey` are the RFC 5802 signature formulas. `kdf.AuthMessage` with `clientSignatureParts` and `serverSignatureParts` signs the three AuthMessage slices without joining them into a temporary buffer.
+`kdf.hi(password, salt, iterations)` is the blocking Hi() function from RFC 5802. It returns the 32-byte `SaltedPassword`. `kdf.keysFromSaltedPassword` derives `ClientKey`, `StoredKey`, and `ServerKey`. `kdf.keysFromClientAndServer` builds the same `Keys` from cached `ClientKey` and `ServerKey` and computes `StoredKey = H(ClientKey)`. `kdf.deriveKeys` runs `hi` and derives the three keys from a raw password. `clientSignature`, `serverSignature`, `clientProof`, `recoverClientKey`, and `storedKey` are the RFC 5802 signature formulas. `kdf.AuthMessage` with `clientSignatureParts` and `serverSignatureParts` signs the three AuthMessage slices without joining them into a temporary buffer.
 
 `scram.Pbkdf2` runs Hi() in bounded steps. Its `init` computes U1 and expands the password into keyed HMAC state, so the caller does not need to keep the password slice alive during stepping.
 

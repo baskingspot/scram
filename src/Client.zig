@@ -349,8 +349,8 @@ pub fn clear(self: *Client) void {
 /// derivation as `Client`, but stores borrowed slices instead of inline
 /// 512-byte message buffers. The caller must keep:
 /// - the `client_first` buffer passed to `init` (and any channel-binding data
-///   slice in `Options.channel_binding`) alive until `finishFinalResponse`
-///   returns;
+///   slice in `Options.channel_binding`) alive until the client-final message
+///   is built by `finishFinalResponse` or a `finalResponse` method;
 /// - the `server_first` slice passed to `beginFinalResponse` alive until
 ///   `finishFinalResponse` returns.
 ///
@@ -360,9 +360,10 @@ pub fn clear(self: *Client) void {
 /// not move it afterward, or keep the buffers at a fixed address.
 ///
 /// Messages are capped at `message.max_message` bytes, the same as `Client`.
-/// `phase()` reports the current state; `initialResponse`, `step`,
-/// `finalResponseLen`, `finishFinalResponse`, and `verifyServerFinal` return
-/// `error.InvalidState` when called out of order.
+/// `phase()` reports the current state; `initialResponse`, `finalResponse`,
+/// `finalResponseWithSaltedPassword`, `finalResponseWithKeys`, `step`,
+/// `saltedPassword`, `finalResponseLen`, `finishFinalResponse`, and
+/// `verifyServerFinal` return `error.InvalidState` when called out of order.
 ///
 /// Once `finishFinalResponse` returns, only the 32-byte expected server
 /// signature remains live for `verifyServerFinal`.
@@ -398,8 +399,9 @@ pub const Borrowed = struct {
 
     /// Start an exchange and write the client-first message into
     /// `client_first_buf`. The caller must keep the written prefix alive (and
-    /// any channel-binding data slice) until `finishFinalResponse` returns.
-    /// The built message is limited to `message.max_message` bytes.
+    /// any channel-binding data slice) until the client-final message is built
+    /// by `finishFinalResponse` or a `finalResponse` method. The built message
+    /// is limited to `message.max_message` bytes.
     pub fn init(client_first_buf: []u8, options: Options) Error!Borrowed {
         const built = try message.buildClientFirst(client_first_buf, .{
             .username = options.username,
@@ -468,7 +470,8 @@ pub const Borrowed = struct {
     /// Complete the exchange in one call using a precomputed `SaltedPassword`
     /// (`kdf.hi(password, salt, iterations)`), skipping PBKDF2 while still
     /// parsing `server_first`, validating its nonce prefix and iteration bound,
-    /// and writing the client-final-message into `out`.
+    /// writing the client-final-message into `out`, and remembering the
+    /// expected ServerSignature for `verifyServerFinal`.
     ///
     /// If `out` is too short for the client-final-message, returns
     /// `error.NoSpaceLeft` without leaving the `.initial` phase so the caller
@@ -487,7 +490,8 @@ pub const Borrowed = struct {
     /// Complete the exchange in one call using precomputed `ClientKey` and
     /// `ServerKey`, deriving `StoredKey = H(ClientKey)` and skipping PBKDF2
     /// while still parsing `server_first`, validating its nonce prefix and
-    /// iteration bound, and writing the client-final-message into `out`.
+    /// iteration bound, writing the client-final-message into `out`, and
+    /// remembering the expected ServerSignature for `verifyServerFinal`.
     ///
     /// If `out` is too short for the client-final-message, returns
     /// `error.NoSpaceLeft` without leaving the `.initial` phase so the caller
