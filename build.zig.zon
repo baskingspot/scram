@@ -7,8 +7,8 @@
         // Fixed-capacity containers, strict integer parsing, and base64. Not
         // lazy: the library imports it.
         .stdx = .{
-            .url = "https://baskingspot.dev/stdx/v0.11.0.tar.gz",
-            .hash = "stdx-0.11.0-CcWegjHbGAAN1ghNnJlXKWPI3Hv_2E1Tk9AUE9uJIuUR",
+            .url = "https://baskingspot.dev/stdx/v0.12.0.tar.gz",
+            .hash = "stdx-0.12.0-CcWegndgGQDZk_VjaOmxKS6jw5rpVBkYNQLCpg3EDOV7",
         },
         // Development-only: the test runner. Lazy so consumers never fetch it.
         .testingx = .{
