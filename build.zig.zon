@@ -12,8 +12,8 @@
         },
         // Runtime SHA-256 dispatch. Not lazy: the library imports its module.
         .arch = .{
-            .url = "https://baskingspot.dev/arch/v0.1.0.tar.gz",
-            .hash = "arch-0.1.0-cFqf7K9hAQCKT2KpPSZgZchazKtyG2Y5CXSI--il7KBx",
+            .url = "https://baskingspot.dev/arch/v0.2.0.tar.gz",
+            .hash = "arch-0.2.0-cFqf7FLUAQDMCVKryt0JzH8WQOAneP7DIXdruJVF7pKZ",
         },
         // Development-only: the test runner. Lazy so consumers never fetch it.
         .testingx = .{
