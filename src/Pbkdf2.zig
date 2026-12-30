@@ -19,11 +19,6 @@ const Hash = HmacSha256.Mac;
 
 const Pbkdf2 = @This();
 
-// A bounded inner loop lets LLVM schedule the two compressions per iteration
-// without spilling the HMAC states; one runtime-bounded loop is about 15%
-// slower for the same work.
-const batch_max: u32 = 64;
-
 /// XOR accumulator: U_1 ^ U_2 ^ ... ^ U_c.
 dk: Hash,
 /// Previous PRF output: U_{c-1}.
@@ -62,26 +57,18 @@ pub fn init(password: []const u8, salt: []const u8, rounds: u32) error{InvalidIt
 /// A `chunk_size` of zero performs no work and reports whether the derivation
 /// is already complete.
 pub fn step(self: *Pbkdf2, chunk_size: u32) bool {
-    var budget = chunk_size;
-    while (budget != 0 and self.iteration < self.rounds) {
-        const batch = @min(budget, batch_max);
-        self.advance(batch);
-        budget -= batch;
+    const count = @min(chunk_size, self.rounds -| self.iteration);
+    if (count != 0) {
+        dispatch.pbkdf2Batch(
+            &self.hmac.inner,
+            &self.hmac.outer,
+            &self.prev,
+            &self.dk,
+            count,
+        );
+        self.iteration += count;
     }
-    return self.iteration >= self.rounds;
-}
-
-inline fn advance(self: *Pbkdf2, count: u32) void {
-    const target = @min(self.rounds, self.iteration +| count);
-    const batch = target - self.iteration;
-    dispatch.pbkdf2Batch(
-        &self.hmac.inner,
-        &self.hmac.outer,
-        &self.prev,
-        &self.dk,
-        batch,
-    );
-    self.iteration = target;
+    return self.done();
 }
 
 /// Return true when all iterations are complete.

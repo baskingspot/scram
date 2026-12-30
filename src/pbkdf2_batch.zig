@@ -17,6 +17,10 @@ const Hash = [mac_length]u8;
 const Midstate = [8]u32;
 const Vec = @Vector(32, u8);
 
+// A bounded inner loop lets LLVM schedule the two compressions per iteration
+// without spilling the HMAC states.
+const batch_max: u32 = 64;
+
 const Keyed = struct {
     inner: Midstate,
     outer: Midstate,
@@ -85,16 +89,21 @@ pub fn pbkdf2Batch(
     }
 
     var accumulator: Vec = dk.*;
-    var i: u32 = 0;
-    // Inline finalization so padding does not become two calls per iteration.
-    while (i < count) : (i += 1) {
-        h = fromMidstate(inner_state);
-        @call(.always_inline, Sha256.update, .{ &h, &prev });
-        @call(.always_inline, Sha256.final, .{ &h, &digest });
-        h = fromMidstate(outer_state);
-        @call(.always_inline, Sha256.update, .{ &h, &digest });
-        @call(.always_inline, Sha256.final, .{ &h, &prev });
-        accumulator ^= @as(Vec, prev);
+    var remaining = count;
+    while (remaining != 0) {
+        const batch = @min(remaining, batch_max);
+        var i: u32 = 0;
+        // Inline finalization so padding does not become two calls per iteration.
+        while (i < batch) : (i += 1) {
+            h = fromMidstate(inner_state);
+            @call(.always_inline, Sha256.update, .{ &h, &prev });
+            @call(.always_inline, Sha256.final, .{ &h, &digest });
+            h = fromMidstate(outer_state);
+            @call(.always_inline, Sha256.update, .{ &h, &digest });
+            @call(.always_inline, Sha256.final, .{ &h, &prev });
+            accumulator ^= @as(Vec, prev);
+        }
+        remaining -= batch;
     }
     previous.* = prev;
     dk.* = accumulator;
