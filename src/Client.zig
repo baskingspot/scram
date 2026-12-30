@@ -47,6 +47,8 @@ pub const Phase = enum {
     deriving,
     derived,
     final_ready,
+    /// The server signature was verified successfully.
+    verified,
 };
 
 /// Client construction options.
@@ -89,6 +91,7 @@ const State = union(enum) {
     initial,
     active: Active,
     final_ready: FinalReady,
+    verified,
 };
 
 client_first: buffer.Array(u8, max_message),
@@ -140,13 +143,14 @@ pub fn phase(self: *const Client) Phase {
             .derived => .derived,
         },
         .final_ready => .final_ready,
+        .verified => .verified,
     };
 }
 
 /// The client-first-message bytes to send to the server. Returns
-/// `error.InvalidState` after `clear`.
+/// `error.InvalidState` after `clear` or successful verification.
 pub fn initialResponse(self: *const Client) Error![]const u8 {
-    if (self.state == .cleared) return error.InvalidState;
+    if (self.state == .cleared or self.state == .verified) return error.InvalidState;
     return self.client_first.constSlice();
 }
 
@@ -331,10 +335,13 @@ pub fn finishFinalResponse(self: *Client) Error![]const u8 {
 /// Verify a server-final-message against the remembered ServerSignature.
 ///
 /// A server error (`e=`) returns `error.ServerError`; a malformed message or a
-/// signature that does not match returns `error.InvalidFormat`.
-pub fn verifyServerFinal(self: *const Client, server_final: []const u8) Error!void {
+/// signature that does not match returns `error.InvalidFormat`. Success moves
+/// the client to `.verified`; failure leaves `.final_ready` for a retry. A
+/// repeated call after success returns `error.InvalidState`.
+pub fn verifyServerFinal(self: *Client, server_final: []const u8) Error!void {
     if (self.state != .final_ready) return error.InvalidState;
-    return verifySignature(&self.state.final_ready.expected_server_signature, server_final);
+    try verifySignature(&self.state.final_ready.expected_server_signature, server_final);
+    self.state = .verified;
 }
 
 /// Wipe any in-flight PBKDF2 key state, expected signature, and buffered
@@ -366,7 +373,8 @@ pub fn clear(self: *Client) void {
 /// `verifyServerFinal` return `error.InvalidState` when called out of order.
 ///
 /// Once `finishFinalResponse` returns, only the 32-byte expected server
-/// signature remains live for `verifyServerFinal`.
+/// signature remains live for `verifyServerFinal`. Successful verification
+/// enters `.verified` and rejects further verification calls.
 pub const Borrowed = struct {
     const BorrowedState = union(enum) {
         cleared,
@@ -393,6 +401,7 @@ pub const Borrowed = struct {
             server_nonce: Span,
         },
         final_ready: Hash,
+        verified,
     };
 
     state: BorrowedState,
@@ -438,6 +447,7 @@ pub const Borrowed = struct {
             .deriving => .deriving,
             .derived => .derived,
             .final_ready => .final_ready,
+            .verified => .verified,
         };
     }
 
@@ -449,7 +459,7 @@ pub const Borrowed = struct {
             .initial => |s| s.client_first,
             .deriving => |s| s.client_first,
             .derived => |s| s.client_first,
-            .cleared, .final_ready => return error.InvalidState,
+            .cleared, .final_ready, .verified => return error.InvalidState,
         };
     }
 
@@ -633,7 +643,7 @@ pub const Borrowed = struct {
                 s.binding_data.len,
                 s.server_nonce.len,
             ),
-            .cleared, .initial, .final_ready => return error.InvalidState,
+            .cleared, .initial, .final_ready, .verified => return error.InvalidState,
         };
     }
 
@@ -668,10 +678,13 @@ pub const Borrowed = struct {
     /// Verify a server-final-message against the remembered ServerSignature.
     ///
     /// A server error (`e=`) returns `error.ServerError`; a malformed message
-    /// or a signature that does not match returns `error.InvalidFormat`.
-    pub fn verifyServerFinal(self: *const Borrowed, server_final: []const u8) Error!void {
+    /// or a signature that does not match returns `error.InvalidFormat`. Success
+    /// moves the client to `.verified`; failure leaves `.final_ready` for a retry.
+    /// A repeated call after success returns `error.InvalidState`.
+    pub fn verifyServerFinal(self: *Borrowed, server_final: []const u8) Error!void {
         if (self.state != .final_ready) return error.InvalidState;
-        return verifySignature(&self.state.final_ready, server_final);
+        try verifySignature(&self.state.final_ready, server_final);
+        self.state = .verified;
     }
 
     /// Wipe any in-flight PBKDF2 state, derived key, or expected signature.
@@ -811,12 +824,23 @@ test "RFC 7677 client exchange" {
     try testing.expectEqualStrings(test_vectors.client_first, try client.initialResponse());
     const final = try client.finalResponse(test_vectors.server_first, test_vectors.password);
     try testing.expectEqualStrings(test_vectors.client_final, final);
-    try client.verifyServerFinal(test_vectors.server_final);
-    try testing.expectError(
-        error.InvalidFormat,
-        client.verifyServerFinal("v=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="),
-    );
+    try testing.expectEqual(Phase.final_ready, client.phase());
+
+    const bad_signature = "v=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    try testing.expectError(error.InvalidFormat, client.verifyServerFinal(bad_signature));
+    try testing.expectEqual(Phase.final_ready, client.phase());
+    try testing.expectError(error.InvalidFormat, client.verifyServerFinal("v=AAAA"));
+    try testing.expectEqual(Phase.final_ready, client.phase());
     try testing.expectError(error.ServerError, client.verifyServerFinal("e=invalid-proof"));
+    try testing.expectEqual(Phase.final_ready, client.phase());
+
+    try client.verifyServerFinal(test_vectors.server_final);
+    try testing.expectEqual(Phase.verified, client.phase());
+    try testing.expectError(
+        error.InvalidState,
+        client.verifyServerFinal(test_vectors.server_final),
+    );
+    try testing.expectError(error.InvalidState, client.initialResponse());
 }
 
 test "incremental client exchange matches the RFC 7677 vector" {
@@ -830,6 +854,7 @@ test "incremental client exchange matches the RFC 7677 vector" {
     while (!done) done = try client.step(64);
     try testing.expectEqualStrings(test_vectors.client_final, try client.finishFinalResponse());
     try client.verifyServerFinal(test_vectors.server_final);
+    try testing.expectEqual(Phase.verified, client.phase());
 }
 
 test "borrowed client exchange matches RFC 7677 blocking and incremental" {
@@ -848,8 +873,24 @@ test "borrowed client exchange matches RFC 7677 blocking and incremental" {
         test_vectors.password,
     );
     try testing.expectEqualStrings(test_vectors.client_final, final);
-    try client.verifyServerFinal(test_vectors.server_final);
+    try testing.expectEqual(Phase.final_ready, client.phase());
+
+    const bad_signature = "v=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    try testing.expectError(error.InvalidFormat, client.verifyServerFinal(bad_signature));
+    try testing.expectEqual(Phase.final_ready, client.phase());
+    try testing.expectError(error.InvalidFormat, client.verifyServerFinal("v=AAAA"));
+    try testing.expectEqual(Phase.final_ready, client.phase());
     try testing.expectError(error.ServerError, client.verifyServerFinal("e=invalid-proof"));
+    try testing.expectEqual(Phase.final_ready, client.phase());
+
+    try client.verifyServerFinal(test_vectors.server_final);
+    try testing.expectEqual(Phase.verified, client.phase());
+    try testing.expectError(
+        error.InvalidState,
+        client.verifyServerFinal(test_vectors.server_final),
+    );
+    try testing.expectError(error.InvalidState, client.initialResponse());
+    try testing.expectError(error.InvalidState, client.finalResponseLen());
 
     // Incremental path with a short-buffer retry on finishFinalResponse.
     var inc: Borrowed = try .init(&cf_buf, .{
@@ -866,6 +907,7 @@ test "borrowed client exchange matches RFC 7677 blocking and incremental" {
     const inc_final = try inc.finishFinalResponse(&final_buf);
     try testing.expectEqualStrings(test_vectors.client_final, inc_final);
     try inc.verifyServerFinal(test_vectors.server_final);
+    try testing.expectEqual(Phase.verified, inc.phase());
 }
 
 test "borrowed client clear wipes all bytes and rejects further calls" {
@@ -948,6 +990,12 @@ test "client exposes phase and rejects out-of-order calls" {
     try testing.expectEqual(Phase.final_ready, client.phase());
     try testing.expectError(error.InvalidState, client.step(0));
     try client.verifyServerFinal(test_vectors.server_final);
+    try testing.expectEqual(Phase.verified, client.phase());
+    try testing.expectError(
+        error.InvalidState,
+        client.verifyServerFinal(test_vectors.server_final),
+    );
+    try testing.expectError(error.InvalidState, client.initialResponse());
 
     client.clear();
     try testing.expectEqual(Phase.cleared, client.phase());
@@ -1020,6 +1068,13 @@ test "borrowed client exposes phase and rejects out-of-order calls" {
     try testing.expectError(error.InvalidState, client.finalResponseLen());
     try testing.expectError(error.InvalidState, client.step(0));
     try client.verifyServerFinal(test_vectors.server_final);
+    try testing.expectEqual(Phase.verified, client.phase());
+    try testing.expectError(
+        error.InvalidState,
+        client.verifyServerFinal(test_vectors.server_final),
+    );
+    try testing.expectError(error.InvalidState, client.initialResponse());
+    try testing.expectError(error.InvalidState, client.finalResponseLen());
 }
 
 test "RFC 7677 client exchange with precomputed salted password and keys" {
@@ -1042,6 +1097,7 @@ test "RFC 7677 client exchange with precomputed salted password and keys" {
     try testing.expectEqualStrings(test_vectors.client_final, final_salted);
     try testing.expectEqual(Phase.final_ready, by_salted.phase());
     try by_salted.verifyServerFinal(test_vectors.server_final);
+    try testing.expectEqual(Phase.verified, by_salted.phase());
 
     // Client with ClientKey + ServerKey.
     var by_keys: Client = try .init(.{
@@ -1057,6 +1113,7 @@ test "RFC 7677 client exchange with precomputed salted password and keys" {
     try testing.expectEqualStrings(test_vectors.client_final, final_keys);
     try testing.expectEqual(Phase.final_ready, by_keys.phase());
     try by_keys.verifyServerFinal(test_vectors.server_final);
+    try testing.expectEqual(Phase.verified, by_keys.phase());
 
     // Borrowed with SaltedPassword, including short-buffer retry without state loss.
     var cf_buf: [64]u8 = undefined;
@@ -1080,6 +1137,7 @@ test "RFC 7677 client exchange with precomputed salted password and keys" {
     try testing.expectEqualStrings(test_vectors.client_final, b_final_salted);
     try testing.expectEqual(Phase.final_ready, b_salted.phase());
     try b_salted.verifyServerFinal(test_vectors.server_final);
+    try testing.expectEqual(Phase.verified, b_salted.phase());
 
     // Borrowed with ClientKey + ServerKey, including short-buffer retry.
     var b_keys: Borrowed = try .init(&cf_buf, .{
@@ -1106,6 +1164,7 @@ test "RFC 7677 client exchange with precomputed salted password and keys" {
     try testing.expectEqualStrings(test_vectors.client_final, b_final_keys);
     try testing.expectEqual(Phase.final_ready, b_keys.phase());
     try b_keys.verifyServerFinal(test_vectors.server_final);
+    try testing.expectEqual(Phase.verified, b_keys.phase());
 }
 
 test "precomputed auth rejects wrong keys, nonce mismatch, bad iterations, and bad phases" {
@@ -1136,6 +1195,7 @@ test "precomputed auth rejects wrong keys, nonce mismatch, bad iterations, and b
         error.InvalidFormat,
         bad_salted.verifyServerFinal(test_vectors.server_final),
     );
+    try testing.expectEqual(Phase.final_ready, bad_salted.phase());
 
     // Wrong ClientKey changes the client proof; ServerKey still verifies server-final.
     var bad_ck: Client = try .init(.{
@@ -1165,6 +1225,7 @@ test "precomputed auth rejects wrong keys, nonce mismatch, bad iterations, and b
         error.InvalidFormat,
         bad_sk.verifyServerFinal(test_vectors.server_final),
     );
+    try testing.expectEqual(Phase.final_ready, bad_sk.phase());
 
     var cf_buf: [64]u8 = undefined;
     var final_buf: [128]u8 = undefined;
@@ -1183,6 +1244,7 @@ test "precomputed auth rejects wrong keys, nonce mismatch, bad iterations, and b
         error.InvalidFormat,
         b_bad_sk.verifyServerFinal(test_vectors.server_final),
     );
+    try testing.expectEqual(Phase.final_ready, b_bad_sk.phase());
 
     // Nonce mismatch and excessive iterations are rejected before state transition.
     var checked: Client = try .init(.{

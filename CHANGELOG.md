@@ -8,6 +8,7 @@ All notable changes to scram are recorded here. The format follows
 ### Added
 
 - `kdf.hmacSha256` computes one-shot HMAC-SHA256 through the same runtime SHA-256 dispatcher as PBKDF2.
+- `Client.Phase.verified` records successful `verifyServerFinal`. Failed checks leave `.final_ready` for a retry, and repeated verification returns `error.InvalidState`.
 
 ### Changed
 

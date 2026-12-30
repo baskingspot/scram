@@ -59,7 +59,7 @@ const client_final = try client.finalResponse(server_first, password);
 try client.verifyServerFinal(server_final);
 ```
 
-`initialResponse` returns the client-first-message bytes. `finalResponse` parses server-first, checks that the server nonce starts with the client nonce, derives the keys, builds client-final, and returns those bytes. `verifyServerFinal` checks the server signature in constant time. A server-final `e=` error returns `error.ServerError`; a malformed message or a bad signature returns `error.InvalidFormat`. Call `Client.clear` to wipe the derived keys and buffered messages.
+`initialResponse` returns the client-first-message bytes. `finalResponse` parses server-first, checks that the server nonce starts with the client nonce, derives the keys, builds client-final, and returns those bytes. `verifyServerFinal` checks the server signature in constant time and moves the client to `.verified` on success. A server-final `e=` error returns `error.ServerError`; a malformed message or a bad signature returns `error.InvalidFormat` and leaves `.final_ready` for a retry. A repeated call after success returns `error.InvalidState`. Call `Client.clear` to wipe the derived keys and buffered messages.
 
 ## Channel binding
 

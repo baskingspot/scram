@@ -123,6 +123,17 @@
       "line": 49
     },
     {
+      "name": "verified",
+      "fqn": "Client.Phase.verified",
+      "kind": "field",
+      "depth": 2,
+      "parent": "Client.Phase",
+      "signature": "verified",
+      "docs": "The server signature was verified successfully.\n",
+      "file": "src/Client.zig",
+      "line": 51
+    },
+    {
       "name": "Options",
       "fqn": "Client.Options",
       "kind": "struct",
@@ -131,7 +142,7 @@
       "signature": "pub const Options = struct",
       "docs": "Client construction options.\n",
       "file": "src/Client.zig",
-      "line": 54
+      "line": 56
     },
     {
       "name": "username",
@@ -142,7 +153,7 @@
       "signature": "username: []const u8",
       "docs": "The unescaped authentication identity. Empty sends `n=` and requires\n`allow_empty_username`; PostgreSQL clients use that because the startup\nmessage names the user.\n",
       "file": "src/Client.zig",
-      "line": 58
+      "line": 60
     },
     {
       "name": "allow_empty_username",
@@ -153,7 +164,7 @@
       "signature": "allow_empty_username: bool = false",
       "docs": "Accept an empty username for a protocol that carries the identity out\nof band, such as PostgreSQL.\n",
       "file": "src/Client.zig",
-      "line": 61
+      "line": 63
     },
     {
       "name": "authzid",
@@ -164,7 +175,7 @@
       "signature": "authzid: ?[]const u8 = null",
       "docs": "The unescaped authorization identity, if any.\n",
       "file": "src/Client.zig",
-      "line": 63
+      "line": 65
     },
     {
       "name": "nonce",
@@ -175,7 +186,7 @@
       "signature": "nonce: []const u8",
       "docs": "The client nonce. Printable ASCII excluding comma, non-empty. Callers\ngenerate it from random bytes; this library performs no IO.\n",
       "file": "src/Client.zig",
-      "line": 66
+      "line": 68
     },
     {
       "name": "channel_binding",
@@ -186,7 +197,7 @@
       "signature": "channel_binding: message.ChannelBindingMode = .none",
       "docs": "How the client uses GS2 channel binding.\n",
       "file": "src/Client.zig",
-      "line": 68
+      "line": 70
     },
     {
       "name": "client_first",
@@ -197,7 +208,7 @@
       "signature": "client_first: buffer.Array(u8, max_message)",
       "docs": "",
       "file": "src/Client.zig",
-      "line": 94
+      "line": 97
     },
     {
       "name": "binding_data",
@@ -208,7 +219,7 @@
       "signature": "binding_data: buffer.Array(u8, message.max_channel_binding_data)",
       "docs": "",
       "file": "src/Client.zig",
-      "line": 95
+      "line": 98
     },
     {
       "name": "state",
@@ -219,7 +230,7 @@
       "signature": "state: State",
       "docs": "",
       "file": "src/Client.zig",
-      "line": 96
+      "line": 99
     },
     {
       "name": "gs2_header_len",
@@ -230,7 +241,7 @@
       "signature": "gs2_header_len: u16",
       "docs": "",
       "file": "src/Client.zig",
-      "line": 97
+      "line": 100
     },
     {
       "name": "client_nonce",
@@ -241,7 +252,7 @@
       "signature": "client_nonce: Span",
       "docs": "",
       "file": "src/Client.zig",
-      "line": 98
+      "line": 101
     },
     {
       "name": "init",
@@ -252,7 +263,7 @@
       "signature": "pub fn init(options: Options) Error!Client",
       "docs": "Start an exchange and build the client-first message.\n",
       "file": "src/Client.zig",
-      "line": 101
+      "line": 104
     },
     {
       "name": "phase",
@@ -263,7 +274,7 @@
       "signature": "pub fn phase(self: *const Client) Phase",
       "docs": "The current exchange phase.\n",
       "file": "src/Client.zig",
-      "line": 134
+      "line": 137
     },
     {
       "name": "initialResponse",
@@ -272,9 +283,9 @@
       "depth": 1,
       "parent": "Client",
       "signature": "pub fn initialResponse(self: *const Client) Error![]const u8",
-      "docs": "The client-first-message bytes to send to the server. Returns\n`error.InvalidState` after `clear`.\n",
+      "docs": "The client-first-message bytes to send to the server. Returns\n`error.InvalidState` after `clear` or successful verification.\n",
       "file": "src/Client.zig",
-      "line": 148
+      "line": 152
     },
     {
       "name": "finalResponse",
@@ -285,7 +296,7 @@
       "signature": "pub fn finalResponse(\n    self: *Client,\n    server_first: []const u8,\n    password: []const u8,\n) Error![]const u8",
       "docs": "Complete the exchange in one call: parse `server_first`, derive the keys,\nand return the client-final-message.\n\nUse `beginFinalResponse`, `step`, and `finishFinalResponse` instead when\nthe caller's event loop must stay responsive during PBKDF2.\n",
       "file": "src/Client.zig",
-      "line": 158
+      "line": 162
     },
     {
       "name": "finalResponseWithSaltedPassword",
@@ -296,7 +307,7 @@
       "signature": "pub fn finalResponseWithSaltedPassword(\n    self: *Client,\n    server_first: []const u8,\n    salted_password: *const Hash,\n) Error![]const u8",
       "docs": "Complete the exchange in one call using a precomputed `SaltedPassword`\n(`kdf.hi(password, salt, iterations)`), skipping PBKDF2 while still parsing\n`server_first`, validating its nonce prefix and iteration bound, building\nthe client proof, and remembering the expected ServerSignature for\n`verifyServerFinal`.\n",
       "file": "src/Client.zig",
-      "line": 174
+      "line": 178
     },
     {
       "name": "finalResponseWithKeys",
@@ -307,7 +318,7 @@
       "signature": "pub fn finalResponseWithKeys(\n    self: *Client,\n    server_first: []const u8,\n    client_key: *const Hash,\n    server_key: *const Hash,\n) Error![]const u8",
       "docs": "Complete the exchange in one call using precomputed `ClientKey` and\n`ServerKey`, deriving `StoredKey = H(ClientKey)` and skipping PBKDF2 while\nstill parsing `server_first`, validating its nonce prefix and iteration\nbound, building the client proof, and remembering the expected\nServerSignature for `verifyServerFinal`.\n",
       "file": "src/Client.zig",
-      "line": 189
+      "line": 193
     },
     {
       "name": "saltedPassword",
@@ -318,7 +329,7 @@
       "signature": "pub fn saltedPassword(self: *const Client) Error!*const Hash",
       "docs": "Borrow the derived `SaltedPassword` once `step` reports completion and\nbefore `finishFinalResponse` consumes and wipes it. Returns\n`error.InvalidState` unless `phase()` is `.derived`.\n",
       "file": "src/Client.zig",
-      "line": 240
+      "line": 244
     },
     {
       "name": "beginFinalResponse",
@@ -329,7 +340,7 @@
       "signature": "pub fn beginFinalResponse(\n    self: *Client,\n    server_first: []const u8,\n    password: []const u8,\n) Error!void",
       "docs": "Parse `server_first`, validate its nonce and iteration count, and start\nincremental PBKDF2 derivation.\n\nThe password is expanded into keyed HMAC state here, so the caller can\nrelease or wipe it as soon as this returns.\n",
       "file": "src/Client.zig",
-      "line": 252
+      "line": 256
     },
     {
       "name": "step",
@@ -340,7 +351,7 @@
       "signature": "pub fn step(self: *Client, iterations: u32) Error!bool",
       "docs": "Run up to `iterations` PBKDF2 steps. Returns true when derivation is done;\ncall `finishFinalResponse` after that. A count of zero performs no work\nand reports whether the derivation is already complete. Returns\n`error.InvalidState` unless the client is in the deriving phase.\n",
       "file": "src/Client.zig",
-      "line": 287
+      "line": 291
     },
     {
       "name": "finishFinalResponse",
@@ -351,7 +362,7 @@
       "signature": "pub fn finishFinalResponse(self: *Client) Error![]const u8",
       "docs": "Build the client-final-message from the completed derivation and remember\nthe expected ServerSignature for `verifyServerFinal`.\n",
       "file": "src/Client.zig",
-      "line": 303
+      "line": 307
     },
     {
       "name": "verifyServerFinal",
@@ -359,10 +370,10 @@
       "kind": "function",
       "depth": 1,
       "parent": "Client",
-      "signature": "pub fn verifyServerFinal(self: *const Client, server_final: []const u8) Error!void",
-      "docs": "Verify a server-final-message against the remembered ServerSignature.\n\nA server error (`e=`) returns `error.ServerError`; a malformed message or a\nsignature that does not match returns `error.InvalidFormat`.\n",
+      "signature": "pub fn verifyServerFinal(self: *Client, server_final: []const u8) Error!void",
+      "docs": "Verify a server-final-message against the remembered ServerSignature.\n\nA server error (`e=`) returns `error.ServerError`; a malformed message or a\nsignature that does not match returns `error.InvalidFormat`. Success moves\nthe client to `.verified`; failure leaves `.final_ready` for a retry. A\nrepeated call after success returns `error.InvalidState`.\n",
       "file": "src/Client.zig",
-      "line": 335
+      "line": 341
     },
     {
       "name": "clear",
@@ -373,7 +384,7 @@
       "signature": "pub fn clear(self: *Client) void",
       "docs": "Wipe any in-flight PBKDF2 key state, expected signature, and buffered\nmessages. Call this before dropping a client abandoned mid-derivation.\n",
       "file": "src/Client.zig",
-      "line": 342
+      "line": 349
     },
     {
       "name": "Borrowed",
@@ -382,9 +393,9 @@
       "depth": 1,
       "parent": "Client",
       "signature": "pub const Borrowed = struct",
-      "docs": "Client exchange state machine over caller-owned message storage.\n\nRuns the same RFC 5802 / RFC 7677 validation and incremental PBKDF2\nderivation as `Client`, but stores borrowed slices instead of inline\n512-byte message buffers. The caller must keep:\n- the `client_first` buffer passed to `init` (and any channel-binding data\n  slice in `Options.channel_binding`) alive until the client-final message\n  is built by `finishFinalResponse` or a `finalResponse` method;\n- the `server_first` slice passed to `beginFinalResponse` alive until\n  `finishFinalResponse` returns.\n\nBuffers must also stay at a stable address. Moving the `Borrowed` value\nitself is safe, but moving the storage it points into is not. If the client\nand its buffers live in one struct, initialize that struct in place and do\nnot move it afterward, or keep the buffers at a fixed address.\n\nMessages are capped at `message.max_message` bytes, the same as `Client`.\n`phase()` reports the current state; `initialResponse`, `finalResponse`,\n`finalResponseWithSaltedPassword`, `finalResponseWithKeys`, `step`,\n`saltedPassword`, `finalResponseLen`, `finishFinalResponse`, and\n`verifyServerFinal` return `error.InvalidState` when called out of order.\n\nOnce `finishFinalResponse` returns, only the 32-byte expected server\nsignature remains live for `verifyServerFinal`.\n",
+      "docs": "Client exchange state machine over caller-owned message storage.\n\nRuns the same RFC 5802 / RFC 7677 validation and incremental PBKDF2\nderivation as `Client`, but stores borrowed slices instead of inline\n512-byte message buffers. The caller must keep:\n- the `client_first` buffer passed to `init` (and any channel-binding data\n  slice in `Options.channel_binding`) alive until the client-final message\n  is built by `finishFinalResponse` or a `finalResponse` method;\n- the `server_first` slice passed to `beginFinalResponse` alive until\n  `finishFinalResponse` returns.\n\nBuffers must also stay at a stable address. Moving the `Borrowed` value\nitself is safe, but moving the storage it points into is not. If the client\nand its buffers live in one struct, initialize that struct in place and do\nnot move it afterward, or keep the buffers at a fixed address.\n\nMessages are capped at `message.max_message` bytes, the same as `Client`.\n`phase()` reports the current state; `initialResponse`, `finalResponse`,\n`finalResponseWithSaltedPassword`, `finalResponseWithKeys`, `step`,\n`saltedPassword`, `finalResponseLen`, `finishFinalResponse`, and\n`verifyServerFinal` return `error.InvalidState` when called out of order.\n\nOnce `finishFinalResponse` returns, only the 32-byte expected server\nsignature remains live for `verifyServerFinal`. Successful verification\nenters `.verified` and rejects further verification calls.\n",
       "file": "src/Client.zig",
-      "line": 370
+      "line": 378
     },
     {
       "name": "state",
@@ -395,7 +406,7 @@
       "signature": "state: BorrowedState",
       "docs": "",
       "file": "src/Client.zig",
-      "line": 398
+      "line": 407
     },
     {
       "name": "init",
@@ -406,7 +417,7 @@
       "signature": "pub fn init(client_first_buf: []u8, options: Options) Error!Borrowed",
       "docs": "Start an exchange and write the client-first message into\n`client_first_buf`. The caller must keep the written prefix alive (and\nany channel-binding data slice) until the client-final message is built\nby `finishFinalResponse` or a `finalResponse` method. The built message\nis limited to `message.max_message` bytes.\n",
       "file": "src/Client.zig",
-      "line": 405
+      "line": 414
     },
     {
       "name": "phase",
@@ -417,7 +428,7 @@
       "signature": "pub fn phase(self: *const Borrowed) Phase",
       "docs": "The current exchange phase.\n",
       "file": "src/Client.zig",
-      "line": 434
+      "line": 443
     },
     {
       "name": "initialResponse",
@@ -428,7 +439,7 @@
       "signature": "pub fn initialResponse(self: *const Borrowed) Error![]const u8",
       "docs": "The client-first-message slice written into `client_first_buf`. Valid\nuntil `finishFinalResponse`; returns `error.InvalidState` after\n`finishFinalResponse` or `clear`.\n",
       "file": "src/Client.zig",
-      "line": 447
+      "line": 457
     },
     {
       "name": "finalResponse",
@@ -439,7 +450,7 @@
       "signature": "pub fn finalResponse(\n        self: *Borrowed,\n        out: []u8,\n        server_first: []const u8,\n        password: []const u8,\n    ) Error![]const u8",
       "docs": "Complete the exchange in one call: parse `server_first`, derive the\nkeys, and write the client-final-message into `out`.\n",
       "file": "src/Client.zig",
-      "line": 458
+      "line": 468
     },
     {
       "name": "finalResponseWithSaltedPassword",
@@ -450,7 +461,7 @@
       "signature": "pub fn finalResponseWithSaltedPassword(\n        self: *Borrowed,\n        out: []u8,\n        server_first: []const u8,\n        salted_password: *const Hash,\n    ) Error![]const u8",
       "docs": "Complete the exchange in one call using a precomputed `SaltedPassword`\n(`kdf.hi(password, salt, iterations)`), skipping PBKDF2 while still\nparsing `server_first`, validating its nonce prefix and iteration bound,\nwriting the client-final-message into `out`, and remembering the\nexpected ServerSignature for `verifyServerFinal`.\n\nIf `out` is too short for the client-final-message, returns\n`error.NoSpaceLeft` without leaving the `.initial` phase so the caller\nmay retry with a larger buffer.\n",
       "file": "src/Client.zig",
-      "line": 479
+      "line": 489
     },
     {
       "name": "finalResponseWithKeys",
@@ -461,7 +472,7 @@
       "signature": "pub fn finalResponseWithKeys(\n        self: *Borrowed,\n        out: []u8,\n        server_first: []const u8,\n        client_key: *const Hash,\n        server_key: *const Hash,\n    ) Error![]const u8",
       "docs": "Complete the exchange in one call using precomputed `ClientKey` and\n`ServerKey`, deriving `StoredKey = H(ClientKey)` and skipping PBKDF2\nwhile still parsing `server_first`, validating its nonce prefix and\niteration bound, writing the client-final-message into `out`, and\nremembering the expected ServerSignature for `verifyServerFinal`.\n\nIf `out` is too short for the client-final-message, returns\n`error.NoSpaceLeft` without leaving the `.initial` phase so the caller\nmay retry with a larger buffer.\n",
       "file": "src/Client.zig",
-      "line": 499
+      "line": 509
     },
     {
       "name": "saltedPassword",
@@ -472,7 +483,7 @@
       "signature": "pub fn saltedPassword(self: *const Borrowed) Error!*const Hash",
       "docs": "Borrow the derived `SaltedPassword` once `step` reports completion and\nbefore `finishFinalResponse` consumes and wipes it. Returns\n`error.InvalidState` unless `phase()` is `.derived`.\n",
       "file": "src/Client.zig",
-      "line": 549
+      "line": 559
     },
     {
       "name": "beginFinalResponse",
@@ -483,7 +494,7 @@
       "signature": "pub fn beginFinalResponse(\n        self: *Borrowed,\n        server_first: []const u8,\n        password: []const u8,\n    ) Error!void",
       "docs": "Parse `server_first`, validate its nonce and iteration count, and start\nincremental PBKDF2 derivation.\n\nThe caller must keep `server_first` alive until `finishFinalResponse`\nreturns. `password` is expanded into keyed HMAC state here and may be\nwiped immediately after this returns. `server_first` is limited to\n`message.max_message` bytes, and returns `error.NoSpaceLeft` if the\nresulting client-final message would exceed that limit.\n",
       "file": "src/Client.zig",
-      "line": 562
+      "line": 572
     },
     {
       "name": "step",
@@ -494,7 +505,7 @@
       "signature": "pub fn step(self: *Borrowed, iterations: u32) Error!bool",
       "docs": "Run up to `iterations` PBKDF2 steps. Returns true when derivation is\ndone; call `finishFinalResponse` after that. A count of zero performs\nno work and reports whether the derivation is already complete. Returns\n`error.InvalidState` unless the client is in the deriving phase.\n",
       "file": "src/Client.zig",
-      "line": 597
+      "line": 607
     },
     {
       "name": "finalResponseLen",
@@ -505,7 +516,7 @@
       "signature": "pub fn finalResponseLen(self: *const Borrowed) Error!usize",
       "docs": "Exact byte length of the client-final-message that `finishFinalResponse`\nwill write. Valid after `beginFinalResponse` and before\n`finishFinalResponse`; returns `error.InvalidState` in other phases.\n",
       "file": "src/Client.zig",
-      "line": 624
+      "line": 634
     },
     {
       "name": "finishFinalResponse",
@@ -516,7 +527,7 @@
       "signature": "pub fn finishFinalResponse(self: *Borrowed, out: []u8) Error![]const u8",
       "docs": "Write the client-final-message into `out` and remember the expected\nServerSignature for `verifyServerFinal`.\n\nIf `out` is shorter than `finalResponseLen()`, returns\n`error.NoSpaceLeft` without discarding the derived key, so the caller\nmay retry with a larger buffer.\n",
       "file": "src/Client.zig",
-      "line": 646
+      "line": 656
     },
     {
       "name": "verifyServerFinal",
@@ -524,10 +535,10 @@
       "kind": "function",
       "depth": 2,
       "parent": "Client.Borrowed",
-      "signature": "pub fn verifyServerFinal(self: *const Borrowed, server_final: []const u8) Error!void",
-      "docs": "Verify a server-final-message against the remembered ServerSignature.\n\nA server error (`e=`) returns `error.ServerError`; a malformed message\nor a signature that does not match returns `error.InvalidFormat`.\n",
+      "signature": "pub fn verifyServerFinal(self: *Borrowed, server_final: []const u8) Error!void",
+      "docs": "Verify a server-final-message against the remembered ServerSignature.\n\nA server error (`e=`) returns `error.ServerError`; a malformed message\nor a signature that does not match returns `error.InvalidFormat`. Success\nmoves the client to `.verified`; failure leaves `.final_ready` for a retry.\nA repeated call after success returns `error.InvalidState`.\n",
       "file": "src/Client.zig",
-      "line": 672
+      "line": 684
     },
     {
       "name": "clear",
@@ -538,7 +549,7 @@
       "signature": "pub fn clear(self: *Borrowed) void",
       "docs": "Wipe any in-flight PBKDF2 state, derived key, or expected signature.\n",
       "file": "src/Client.zig",
-      "line": 678
+      "line": 691
     },
     {
       "name": "kdf",
