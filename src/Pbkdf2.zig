@@ -8,14 +8,14 @@
 const std = @import("std");
 const crypto = std.crypto;
 const StdHmacSha256 = crypto.auth.hmac.sha2.HmacSha256;
-const Sha256 = crypto.hash.sha2.Sha256;
 const assert = std.debug.assert;
 const mem = std.mem;
 const testing = std.testing;
 
+const dispatch = @import("sha256_dispatch");
+
 const HmacSha256 = @import("HmacSha256.zig");
 const Hash = HmacSha256.Mac;
-const simd = @import("simd.zig");
 
 const Pbkdf2 = @This();
 
@@ -73,23 +73,15 @@ pub fn step(self: *Pbkdf2, chunk_size: u32) bool {
 
 inline fn advance(self: *Pbkdf2, count: u32) void {
     const target = @min(self.rounds, self.iteration +| count);
-    var h: Sha256 = undefined;
-    var digest: Hash = undefined;
-    defer {
-        crypto.secureZero(u8, mem.asBytes(&h));
-        crypto.secureZero(u8, &digest);
-    }
-    var dk: simd.Vec = self.dk;
-    while (self.iteration < target) : (self.iteration += 1) {
-        h = HmacSha256.sha256FromMidstate(self.hmac.inner);
-        h.update(&self.prev);
-        h.final(&digest);
-        h = HmacSha256.sha256FromMidstate(self.hmac.outer);
-        h.update(&digest);
-        h.final(&self.prev);
-        dk ^= @as(simd.Vec, self.prev);
-    }
-    self.dk = dk;
+    const batch = target - self.iteration;
+    dispatch.pbkdf2Batch(
+        &self.hmac.inner,
+        &self.hmac.outer,
+        &self.prev,
+        &self.dk,
+        batch,
+    );
+    self.iteration = target;
 }
 
 /// Return true when all iterations are complete.
@@ -161,6 +153,15 @@ test "matches std pbkdf2 with a long password and salt" {
     var incremental: Pbkdf2 = try .init(password, salt, 4096);
     while (!incremental.step(100)) {}
     try testing.expectEqualSlices(u8, &expected, &incremental.result());
+}
+
+test "state layout stays compact" {
+    try testing.expectEqual(@as(usize, 136), @sizeOf(Pbkdf2));
+    try testing.expectEqual(@as(usize, 4), @alignOf(Pbkdf2));
+}
+
+test "dispatch state matches the build mode" {
+    try testing.expectEqual(dispatch.dispatched, dispatch.selected_level != null);
 }
 
 test "step budget bounds work and zero is a poll" {
