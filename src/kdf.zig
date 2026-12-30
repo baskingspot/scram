@@ -54,10 +54,8 @@ pub fn hi(password: []const u8, salt: []const u8, iterations: u32) error{Invalid
 
 /// Compute HMAC-SHA256 over `msg` with `key` through the SHA-256 dispatcher.
 pub fn hmacSha256(key: []const u8, msg: []const u8) Hash {
-    var hmac: HmacSha256 = .init(key);
-    defer hmac.clear();
     var out: Hash = undefined;
-    dispatch.hmacSha256(&hmac.inner, &hmac.outer, msg.ptr, msg.len, &out);
+    dispatch.hmacSha256(key.ptr, key.len, msg.ptr, msg.len, &out);
     return out;
 }
 

@@ -12,6 +12,7 @@ All notable changes to scram are recorded here. The format follows
 ### Changed
 
 - `Pbkdf2` uses SHA-NI or ARM SHA2 when the running CPU supports them and retains std's portable SHA-256 fallback. `step(n)` and the state layout are unchanged.
+- `kdf.hmacSha256` expands keys in the selected SHA-256 backend, and the PBKDF2 batch avoids aliased pointer reloads.
 
 ## [0.2.0] - 2026-12-25
 
