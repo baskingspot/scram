@@ -86,13 +86,14 @@ pub fn pbkdf2Batch(
 
     var accumulator: Vec = dk.*;
     var i: u32 = 0;
+    // Inline finalization so padding does not become two calls per iteration.
     while (i < count) : (i += 1) {
         h = fromMidstate(inner_state);
-        h.update(&prev);
-        h.final(&digest);
+        @call(.always_inline, Sha256.update, .{ &h, &prev });
+        @call(.always_inline, Sha256.final, .{ &h, &digest });
         h = fromMidstate(outer_state);
-        h.update(&digest);
-        h.final(&prev);
+        @call(.always_inline, Sha256.update, .{ &h, &digest });
+        @call(.always_inline, Sha256.final, .{ &h, &prev });
         accumulator ^= @as(Vec, prev);
     }
     previous.* = prev;
