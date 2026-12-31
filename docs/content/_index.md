@@ -9,7 +9,7 @@ SCRAM is the SASL challenge-response exchange from RFC 5802, with SHA-256 select
 - [Client](#client): `Client` and `Client.Borrowed` build client-first, parse server-first, derive the proof with blocking or incremental PBKDF2 or from cached `SaltedPassword` or `ClientKey`/`ServerKey`, and verify the server signature.
 - [Server](#server): `Server` accepts client-first before lookup, builds server-first from a `StoredSecret`, verifies the proof, and returns the recovered ClientKey.
 - [Messages](#messages): `message` parses and builds the four text messages, validates the RFC 5802 syntax, and handles SASL names and GS2 channel binding.
-- [Keys and PBKDF2](#keys-and-pbkdf2): `kdf` computes Hi() and the SCRAM signatures, and `Pbkdf2` runs the derivation in caller-sized ticks.
+- [Keys and PBKDF2](#keys-and-pbkdf2): `kdf` computes Hi(), HMAC-SHA256, and the SCRAM signatures, and `Pbkdf2` runs the derivation in caller-sized ticks.
 - [Stored secrets](#stored-secrets): `StoredSecret` holds salt, iteration count, StoredKey, and ServerKey, with PostgreSQL verifier text helpers.
 - [Performance](#performance): the cost of key derivation, the exchange, and message parsing on the reference host.
 - [Limits](#limits): what the library leaves to the caller or does not implement.
@@ -59,7 +59,7 @@ const client_final = try client.finalResponse(server_first, password);
 try client.verifyServerFinal(server_final);
 ```
 
-`initialResponse` returns the client-first-message bytes. `finalResponse` parses server-first, checks that the server nonce starts with the client nonce, derives the keys, builds client-final, and returns those bytes. `verifyServerFinal` checks the server signature in constant time. A server-final `e=` error returns `error.ServerError`; a malformed message or a bad signature returns `error.InvalidFormat`. Call `Client.clear` to wipe the derived keys and buffered messages.
+`initialResponse` returns the client-first-message bytes. `finalResponse` parses server-first, checks that the server nonce starts with the client nonce, derives the keys, builds client-final, and returns those bytes. `verifyServerFinal` checks the server signature in constant time and moves the client to `.verified` on success. A server-final `e=` error returns `error.ServerError`; a malformed message or a bad signature returns `error.InvalidFormat` and leaves `.final_ready` for a retry. A repeated call after success returns `error.InvalidState`. Call `Client.clear` to wipe the derived keys and buffered messages.
 
 ## Channel binding
 
@@ -187,7 +187,7 @@ Trusted parsing still locates the fields and enforces their order. It skips UTF-
 
 # Keys and PBKDF2
 
-`kdf.hi(password, salt, iterations)` is the blocking Hi() function from RFC 5802. It returns the 32-byte `SaltedPassword`. `kdf.keysFromSaltedPassword` derives `ClientKey`, `StoredKey`, and `ServerKey`. `kdf.keysFromClientAndServer` builds the same `Keys` from cached `ClientKey` and `ServerKey` and computes `StoredKey = H(ClientKey)`. `kdf.deriveKeys` runs `hi` and derives the three keys from a raw password. `clientSignature`, `serverSignature`, `clientProof`, `recoverClientKey`, and `storedKey` are the RFC 5802 signature formulas. `kdf.AuthMessage` with `clientSignatureParts` and `serverSignatureParts` signs the three AuthMessage slices without joining them into a temporary buffer.
+`kdf.hi(password, salt, iterations)` is the blocking Hi() function from RFC 5802. It returns the 32-byte `SaltedPassword`. `kdf.hmacSha256(key, msg)` computes one-shot HMAC-SHA256 through the same SHA-256 dispatcher as PBKDF2. `kdf.keysFromSaltedPassword` derives `ClientKey`, `StoredKey`, and `ServerKey`. `kdf.keysFromClientAndServer` builds the same `Keys` from cached `ClientKey` and `ServerKey` and computes `StoredKey = H(ClientKey)`. `kdf.deriveKeys` runs `hi` and derives the three keys from a raw password. `clientSignature`, `serverSignature`, `clientProof`, `recoverClientKey`, and `storedKey` are the RFC 5802 signature formulas. `kdf.AuthMessage` with `clientSignatureParts` and `serverSignatureParts` signs the three AuthMessage slices without joining them into a temporary buffer.
 
 `scram.Pbkdf2` runs Hi() in bounded steps. Its `init` computes U1 and expands the password into keyed HMAC state, so the caller does not need to keep the password slice alive during stepping.
 
@@ -227,7 +227,7 @@ These are medians on a Neoverse-V3 host with Zig 0.17.1 built for the native CPU
 - `kdf.keysFromSaltedPassword`: about 280 ns.
 - Parsers on the RFC vectors: client-first 33 ns, server-first 32 ns, client-final 47 ns, server-final 21 ns, and `StoredSecret.parse` 136 ns. A 200-byte ASCII client-first message parses in 54 ns strict and about 40 ns with `.trusted`.
 
-The derivation uses std's hardware SHA-256 instructions when the target CPU has them. A baseline cross build uses the software path and is several times slower. The repository's `just bench` suite carries the rows.
+The PBKDF2 batch uses `baskingspot/arch` to select SHA-NI or ARM SHA2 on supported baseline builds. Other CPUs retain std's software SHA-256. The repository's `just bench` suite carries the rows.
 
 # Limits
 

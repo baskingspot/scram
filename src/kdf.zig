@@ -7,8 +7,11 @@
 
 const std = @import("std");
 const crypto = std.crypto;
+const StdHmacSha256 = crypto.auth.hmac.sha2.HmacSha256;
 const Sha256 = crypto.hash.sha2.Sha256;
 const testing = std.testing;
+
+const dispatch = @import("sha256_dispatch");
 
 const HmacSha256 = @import("HmacSha256.zig");
 const Pbkdf2 = @import("Pbkdf2.zig");
@@ -47,6 +50,13 @@ pub fn hi(password: []const u8, salt: []const u8, iterations: u32) error{Invalid
     defer pbkdf2.clear();
     _ = pbkdf2.step(iterations);
     return pbkdf2.result();
+}
+
+/// Compute HMAC-SHA256 over `msg` with `key` through the SHA-256 dispatcher.
+pub fn hmacSha256(key: []const u8, msg: []const u8) Hash {
+    var out: Hash = undefined;
+    dispatch.hmacSha256(key.ptr, key.len, msg.ptr, msg.len, &out);
+    return out;
 }
 
 /// Derive ClientKey, StoredKey, and ServerKey from a salted password.
@@ -146,6 +156,21 @@ pub fn serverSignatureParts(server_key: *const Hash, auth: AuthMessage) Hash {
         auth.client_final_without_proof,
     }, server_key);
     return out;
+}
+
+test "hmacSha256 matches std across key and message lengths" {
+    const key64: [64]u8 = @splat('x');
+    const key65: [65]u8 = @splat('y');
+    const msg200: [200]u8 = @splat('m');
+    const keys = [_][]const u8{ "", "key", &key64, &key65 };
+    const messages = [_][]const u8{ "", "abc", &msg200 };
+    for (keys) |key| {
+        for (messages) |msg| {
+            var expected: Hash = undefined;
+            StdHmacSha256.create(&expected, msg, key);
+            try testing.expectEqualSlices(u8, &expected, &hmacSha256(key, msg));
+        }
+    }
 }
 
 test "RFC 7677 keys" {

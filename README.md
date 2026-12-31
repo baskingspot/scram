@@ -28,7 +28,7 @@ try client.verifyServerFinal(server_final);
 - [Client](https://baskingspot.dev/scram/#client): `Client` and `Client.Borrowed` build client-first, parse server-first, derive the proof with blocking or incremental PBKDF2 or from cached `SaltedPassword` or `ClientKey`/`ServerKey`, and verify the server signature.
 - [Server](https://baskingspot.dev/scram/#server): `Server` accepts client-first before lookup, builds server-first from a `StoredSecret`, verifies the proof, and returns the recovered ClientKey.
 - [Messages](https://baskingspot.dev/scram/#messages): `message` parses and builds the four text messages, validates the RFC 5802 syntax, and handles SASL names and GS2 channel binding.
-- [Keys and PBKDF2](https://baskingspot.dev/scram/#keys-and-pbkdf2): `kdf` computes Hi() and the SCRAM signatures, and `Pbkdf2` runs the derivation in caller-sized ticks.
+- [Keys and PBKDF2](https://baskingspot.dev/scram/#keys-and-pbkdf2): `kdf` computes Hi(), HMAC-SHA256, and the SCRAM signatures, and `Pbkdf2` runs the derivation in caller-sized ticks.
 - [Stored secrets](https://baskingspot.dev/scram/#stored-secrets): `StoredSecret` holds salt, iteration count, StoredKey, and ServerKey, with PostgreSQL verifier text helpers.
 - [Performance](https://baskingspot.dev/scram/#performance): the cost of key derivation, the exchange, and message parsing on the reference host.
 - [Limits](https://baskingspot.dev/scram/#limits): what the library leaves to the caller or does not implement.

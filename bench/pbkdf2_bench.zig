@@ -57,6 +57,18 @@ pub fn benchmarkPbkdf2Chunk64(b: *testingx.B) !void {
     }
 }
 
+pub fn benchmarkHmacSha256(b: *testingx.B) !void {
+    var sink: u64 = 0;
+    defer b.keepAlive(sink);
+    while (try b.loop()) {
+        const mac = scram.kdf.hmacSha256(
+            b.blackBox(vectors.password),
+            b.blackBox(vectors.client_first),
+        );
+        sink ^= std.mem.readInt(u64, mac[0..8], .little);
+    }
+}
+
 pub fn benchmarkKeysFromSaltedPassword(b: *testingx.B) !void {
     var sink: u64 = 0;
     defer b.keepAlive(sink);

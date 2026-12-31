@@ -10,6 +10,11 @@
             .url = "https://baskingspot.dev/stdx/v0.12.0.tar.gz",
             .hash = "stdx-0.12.0-CcWegndgGQDZk_VjaOmxKS6jw5rpVBkYNQLCpg3EDOV7",
         },
+        // Runtime SHA-256 dispatch. Not lazy: the library imports its module.
+        .arch = .{
+            .url = "https://baskingspot.dev/arch/v0.2.0.tar.gz",
+            .hash = "arch-0.2.0-cFqf7FLUAQDMCVKryt0JzH8WQOAneP7DIXdruJVF7pKZ",
+        },
         // Development-only: the test runner. Lazy so consumers never fetch it.
         .testingx = .{
             .url = "https://baskingspot.dev/testingx/v0.6.0.tar.gz",

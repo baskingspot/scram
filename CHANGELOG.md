@@ -5,6 +5,17 @@ All notable changes to scram are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `kdf.hmacSha256` computes one-shot HMAC-SHA256 through the same runtime SHA-256 dispatcher as PBKDF2.
+- `Client.Phase.verified` records successful `verifyServerFinal`. Failed checks leave `.final_ready` for a retry, and repeated verification returns `error.InvalidState`.
+
+### Changed
+
+- `Pbkdf2` uses SHA-NI or ARM SHA2 when the running CPU supports them and retains std's portable SHA-256 fallback. `step(n)` and the state layout are unchanged.
+- `kdf.hmacSha256` expands keys in the selected SHA-256 backend, and the PBKDF2 batch hoists state and inlines finalization.
+- `Pbkdf2.step` keeps its full budget in the dispatched kernel so LLVM inlines SHA-256 rounds across 64-iteration batches.
+
 ## [0.2.0] - 2026-12-25
 
 ### Added
