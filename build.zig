@@ -1,4 +1,5 @@
 const std = @import("std");
+const Build = std.Build;
 const aarch64 = std.Target.aarch64;
 const x86 = std.Target.x86;
 
@@ -32,13 +33,13 @@ const aarch64_levels = [_]arch.aarch64.Level{
 };
 
 fn addSha256Dispatch(
-    b: *std.Build,
-    dep: *std.Build.Dependency,
-    target: std.Build.ResolvedTarget,
+    b: *Build,
+    dep: *Build.Dependency,
+    target: Build.ResolvedTarget,
     optimize: std.lang.Optimize,
     name: []const u8,
     comptime levels: anytype,
-) *std.Build.Module {
+) *Build.Module {
     return arch.addResolved(b, dep, .{
         .name = name,
         .target = target,
@@ -51,7 +52,7 @@ fn addSha256Dispatch(
     });
 }
 
-pub fn build(b: *std.Build) void {
+pub fn build(b: *Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
@@ -79,7 +80,7 @@ pub fn build(b: *std.Build) void {
     // not fetched yet, `dependencyLazy` returns an error, and the build runner
     // fetches it and reruns this script.
     const testingx_dep = b.dependencyLazy("testingx", .{ .target = target }) catch null;
-    const test_runner: ?std.Build.Step.Compile.TestRunner = if (testingx_dep) |dep|
+    const test_runner: ?Build.Step.Compile.TestRunner = if (testingx_dep) |dep|
         .{ .path = dep.path("src/runner.zig"), .mode = .simple }
     else
         null;

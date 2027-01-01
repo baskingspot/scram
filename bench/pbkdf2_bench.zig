@@ -5,6 +5,7 @@
 //! the work is two SHA-256 compressions per iteration through std.crypto.
 
 const std = @import("std");
+const mem = std.mem;
 
 const scram = @import("scram");
 const testingx = @import("testingx");
@@ -24,7 +25,7 @@ pub fn benchmarkHi(b: *testingx.B) !void {
             b.blackBox(&vectors.salt),
             vectors.rounds,
         );
-        sink ^= std.mem.readInt(u64, salted[0..8], .little);
+        sink ^= mem.readInt(u64, salted[0..8], .little);
     }
 }
 
@@ -37,7 +38,7 @@ pub fn benchmarkHiLongPassword(b: *testingx.B) !void {
             b.blackBox(&vectors.salt),
             vectors.rounds,
         );
-        sink ^= std.mem.readInt(u64, salted[0..8], .little);
+        sink ^= mem.readInt(u64, salted[0..8], .little);
     }
 }
 
@@ -52,7 +53,7 @@ pub fn benchmarkPbkdf2Chunk64(b: *testingx.B) !void {
         );
         while (!kdf.step(64)) {}
         const salted = kdf.result();
-        sink ^= std.mem.readInt(u64, salted[0..8], .little);
+        sink ^= mem.readInt(u64, salted[0..8], .little);
         kdf.clear();
     }
 }
@@ -65,7 +66,7 @@ pub fn benchmarkHmacSha256(b: *testingx.B) !void {
             b.blackBox(vectors.password),
             b.blackBox(vectors.client_first),
         );
-        sink ^= std.mem.readInt(u64, mac[0..8], .little);
+        sink ^= mem.readInt(u64, mac[0..8], .little);
     }
 }
 
@@ -75,6 +76,6 @@ pub fn benchmarkKeysFromSaltedPassword(b: *testingx.B) !void {
     const salted_password: [32]u8 = @splat(0x5a);
     while (try b.loop()) {
         const keys = scram.kdf.keysFromSaltedPassword(b.blackBox(&salted_password));
-        sink ^= std.mem.readInt(u64, keys.server_key[0..8], .little);
+        sink ^= mem.readInt(u64, keys.server_key[0..8], .little);
     }
 }
